@@ -1,0 +1,8 @@
+scans/
+__pycache__/
+.venv/
+build/
+dist/
+Formo-v2/
+build/
+dist/

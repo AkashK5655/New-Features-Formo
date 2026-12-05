@@ -1,0 +1,1195 @@
+"""FORMO Scanner - desktop application (PySide6 / Qt).
+
+  python gui.py                                   # start, then choose a source
+  python gui.py --url http://192.168.0.13:4747/video
+  python gui.py --camera 0
+  python gui.py --folder test_images              # test mode, no camera needed
+
+Uses the same engine as main.py: camera.py, processor.py, autocapture.py,
+session.py and pdf_exporter.py. Keep them, and formo.ico, in the same folder.
+
+Where scans are saved:
+  * built .exe : a "scans" folder next to FORMO_SCANNER.exe (wherever it was installed)
+                 - if that folder is not writable, Documents\\BookScanner\\scans is used
+  * python gui.py : a "scans" folder next to gui.py
+  * the user can pick another folder with "Change save folder..." (it is remembered)
+"""
+import argparse
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QImage, QKeySequence,
+                           QPalette, QPixmap, QShortcut)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame,
+                               QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+                               QProgressBar, QPushButton, QScrollArea, QSlider, QVBoxLayout,
+                               QWidget)
+
+import processor as proc
+from autocapture import AutoCapture
+from camera import Camera, FolderSource, list_cameras
+from pdf_exporter import export_pdf
+from session import Session
+
+APP_NAME = "FORMO Scanner"
+PREVIEW_W, PREVIEW_H = 1280, 720
+
+# ---------------------------------------------------------------- colours ----
+# Lean theme: indigo #4B4E8F + sky blue #6BAED6 on white / light grey
+C = {
+    # surfaces: light grey window, white panels
+    "bg":        "#F3F4F7",   # window
+    "bg_deep":   "#E9EBF1",   # live preview
+    "card":      "#FFFFFF",   # panels, header
+    "base":      "#FFFFFF",   # inputs, lists
+    "panel":     "#FFFFFF",   # dropdown popups
+    "status":    "#FFFFFF",   # status bar
+    "tip":       "#FFFFFF",   # tooltip
+    "border":    "#DDE0EA",
+    "border_hi": "#DDE0EA",
+    "hover_bg":  "#EDEFF6",
+    "track":     "#E5E8F0",
+    "dis_line":  "#E8EAF1",
+    "dis_fill":  "#C5C9D8",
+    "idle":      "#A3A9C4",
+    # text
+    "text":      "#2F3350",
+    "text_soft": "#41456A",
+    "text_dim":  "#7A7F9E",
+    "text_dis":  "#A9AEC4",
+    # accents: indigo (main) + sky blue (highlight)
+    "accent":    "#6BAED6",   # focus ring / hover
+    "select":    "#4B4E8F",   # selection
+    "status_tx": "#7A7F9E",
+    # buttons: indigo = main actions, light grey = the rest
+    "steel":     "#E1E4EF",
+    "teal":      "#4B4E8F",
+    "red":       "#E1E4EF",
+    "slate":     "#E1E4EF",
+    "green":     "#4B4E8F",
+    "amber":     "#E1E4EF",
+    "blue":      "#4B4E8F",
+    "violet":    "#E1E4EF",
+    "plum":      "#E1E4EF",
+    # group titles / controls
+    "g_source":  "#4B4E8F",
+    "g_scan":    "#4B4E8F",
+    "g_auto":    "#4B4E8F",
+    "g_focus":   "#4B4E8F",
+    # soft text accents
+    "t_teal":    "#4B4E8F",
+    "t_pink":    "#7A7F9E",
+    "t_green":   "#4B4E8F",
+    "t_amber":   "#7A7F9E",
+    # focus meter
+    "ok":        "#4B4E8F",
+    "mid":       "#6BAED6",
+    "bad":       "#9AA0BA",
+}
+
+# OpenCV overlay colours (BGR order): indigo, sky, sky, sky
+GREEN, YELLOW, CYAN, RED = (143, 78, 75), (214, 174, 107), (214, 174, 107), (214, 174, 107)
+
+
+def default_out_root():
+    """Where scans go the first time: a 'scans' folder next to the app."""
+    if not getattr(sys, "frozen", False):                 # running from Python
+        return Path(__file__).resolve().parent / "scans"
+    try:                                                  # built .exe: next to FORMO_SCANNER.exe
+        d = Path(sys.executable).resolve().parent / "scans"
+        d.mkdir(parents=True, exist_ok=True)
+        probe = d / ".write_test"                         # make sure we are allowed to write here
+        probe.write_text("ok")
+        probe.unlink()
+        return d
+    except Exception:                                     # not allowed (for example Program Files)
+        return Path.home() / "Documents" / "BookScanner" / "scans"
+
+
+OUT_ROOT = default_out_root()
+
+
+def resource_path(name):
+    """Find a bundled file (like formo.ico) both when running the script and the .exe."""
+    base = getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)
+    return str(Path(base) / name)
+
+
+# ------------------------------------------------------------------ theme ----
+APP_QSS = f"""
+QWidget {{ font-size: 13px; }}
+QToolTip {{ background:{C['tip']}; color:{C['text']}; border:1px solid {C['accent']}; padding:4px; }}
+QLabel {{ color:{C['text_soft']}; }}
+QLineEdit {{ background:{C['base']}; border:1px solid {C['border']}; border-radius:8px; padding:8px;
+            color:{C['text']}; selection-background-color:{C['select']}; }}
+QLineEdit:focus {{ border:1px solid {C['accent']}; }}
+QComboBox {{ background:{C['base']}; border:1px solid {C['border']}; border-radius:8px;
+            padding:6px 10px; color:{C['text']}; }}
+QComboBox:hover {{ border:1px solid {C['accent']}; }}
+QComboBox QAbstractItemView {{ background:{C['panel']}; color:{C['text']}; border:1px solid {C['border']};
+                              selection-background-color:{C['select']}; }}
+QCheckBox {{ color:{C['text']}; spacing:8px; }}
+QCheckBox::indicator {{ width:18px; height:18px; border-radius:5px; border:2px solid {C['idle']};
+                       background:transparent; }}
+QCheckBox::indicator:hover {{ border:2px solid {C['accent']}; }}
+QScrollArea {{ border:none; background:transparent; }}
+QScrollBar:vertical {{ background:{C['bg_deep']}; width:10px; border-radius:5px; }}
+QScrollBar::handle:vertical {{ background:{C['dis_fill']}; border-radius:5px; min-height:30px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
+QStatusBar {{ background:{C['status']}; color:{C['status_tx']}; }}
+QStatusBar QLabel {{ color:{C['status_tx']}; }}
+QMessageBox {{ background:{C['panel']}; }}
+"""
+
+
+def apply_theme(app):
+    app.setStyle("Fusion")
+    p = QPalette()
+    roles = {
+        QPalette.ColorRole.Window: (243, 244, 247), QPalette.ColorRole.WindowText: (47, 51, 80),
+        QPalette.ColorRole.Base: (255, 255, 255), QPalette.ColorRole.AlternateBase: (243, 244, 247),
+        QPalette.ColorRole.Text: (47, 51, 80), QPalette.ColorRole.Button: (225, 228, 239),
+        QPalette.ColorRole.ButtonText: (47, 51, 80), QPalette.ColorRole.Highlight: (75, 78, 143),
+        QPalette.ColorRole.HighlightedText: (255, 255, 255), QPalette.ColorRole.ToolTipBase: (255, 255, 255),
+        QPalette.ColorRole.ToolTipText: (47, 51, 80), QPalette.ColorRole.PlaceholderText: (122, 127, 158),
+    }
+    for role, rgb in roles.items():
+        p.setColor(role, QColor(*rgb))
+    app.setPalette(p)
+    app.setStyleSheet(APP_QSS)
+
+
+def style_button(btn, color, big=False):
+    c = QColor(color)
+    light = c.lightness() >= 150
+    hover = c.darker(106).name() if light else c.lighter(115).name()
+    press = c.darker(120).name()
+    fg = "#2F3350" if light else "#FFFFFF"   # dark text on the light buttons
+    bd = f"1px solid {C['border']}" if light else "none"
+    pad, size = ("11px", "17px") if big else ("7px", "13px")
+    btn.setStyleSheet(
+        f"QPushButton{{background:{color}; color:{fg}; border:{bd}; border-radius:9px;"
+        f" padding:{pad}; font-size:{size}; font-weight:600;}}"
+        f"QPushButton:hover{{background:{hover};}}"
+        f"QPushButton:pressed{{background:{press};}}")
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+
+PAD = 14   # one left/right padding shared by card heading and card body
+
+
+def style_group(box, color):
+    box.setStyleSheet(
+        f"QGroupBox{{border:1px solid #000000; border-radius:12px; margin-top:0;"
+        f" padding:34px {PAD}px 14px {PAD}px; background:{C['card']};"
+        f" font-weight:bold; font-size:13px;}}"
+        f"QGroupBox::title{{subcontrol-origin:padding; subcontrol-position:top left;"
+        f" left:{PAD}px; top:10px; padding:0; color:{color};}}"
+        f"QGroupBox:disabled{{border:1px solid {C['dis_line']};}}"
+        f"QGroupBox::title:disabled{{color:{C['text_dis']};}}"
+        f"QCheckBox::indicator:checked:disabled{{background:{C['dis_line']}; border:2px solid {C['dis_line']};}}"
+        f"QSlider::sub-page:horizontal:disabled{{background:{C['dis_line']};}}"
+        f"QSlider::handle:horizontal:disabled{{background:{C['dis_fill']};}}")
+
+
+def group_layout(box):
+    """Vertical layout with no extra margins, so the body lines up with the heading."""
+    v = QVBoxLayout(box)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(8)
+    return v
+
+
+def style_slider(s, color):
+    s.setStyleSheet(
+        f"QSlider::groove:horizontal{{height:6px; background:{C['track']}; border-radius:3px;}}"
+        f"QSlider::sub-page:horizontal{{background:{color}; border-radius:3px;}}"
+        f"QSlider::handle:horizontal{{background:{color}; width:18px; height:18px;"
+        " margin:-6px 0; border-radius:9px;}"
+        f"QSlider::sub-page:horizontal:disabled{{background:{C['dis_line']};}}"
+        f"QSlider::handle:horizontal:disabled{{background:{C['dis_fill']};}}")
+
+
+def style_check(chk, color):
+    chk.setStyleSheet(
+        f"QCheckBox::indicator:checked{{background:{color}; border:2px solid {color};}}"
+        f"QCheckBox:disabled{{color:{C['text_dis']};}}"
+        f"QCheckBox::indicator:disabled{{border:2px solid {C['dis_line']};}}"
+        f"QCheckBox::indicator:checked:disabled{{background:{C['dis_line']}; border:2px solid {C['dis_line']};}}")
+
+
+class PreviewLabel(QLabel):
+    """Shows the live picture and reports mouse positions as 0..1 picture coordinates."""
+    pressed = Signal(float, float)
+    moved = Signal(float, float)
+    released = Signal()
+
+    PLACEHOLDER = ("Welcome to FORMO Scanner\n\n"
+                   "Pick a camera, type your phone stream address,\n"
+                   "or open a test folder on the right.")
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(420, 240)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet(f"background:{C['bg_deep']}; color:{C['text_dim']}; font-size:16px;"
+                           " border:1px solid #000000; border-radius:14px;")
+        self.reset()
+
+    def reset(self):
+        self.clear()
+        self.setText(self.PLACEHOLDER)
+        self._rect = None  # (x, y, w, h) where the picture sits inside the label
+
+    def show_frame(self, bgr):
+        h, w = bgr.shape[:2]
+        s = min(self.width() / w, self.height() / h)
+        if s <= 0:
+            return
+        nw, nh = max(1, int(w * s)), max(1, int(h * s))
+        if (nw, nh) != (w, h):
+            bgr = cv2.resize(bgr, (nw, nh),
+                             interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        img = QImage(rgb.data, nw, nh, 3 * nw, QImage.Format.Format_RGB888)
+        self.setPixmap(QPixmap.fromImage(img))
+        self._rect = ((self.width() - nw) / 2.0, (self.height() - nh) / 2.0, nw, nh)
+
+    def _norm(self, pos):
+        if self._rect is None:
+            return None
+        x, y, w, h = self._rect
+        return (min(max((pos.x() - x) / w, 0.0), 1.0), min(max((pos.y() - y) / h, 0.0), 1.0))
+
+    def mousePressEvent(self, e):
+        n = self._norm(e.position())
+        if n:
+            self.pressed.emit(*n)
+
+    def mouseMoveEvent(self, e):
+        n = self._norm(e.position())
+        if n:
+            self.moved.emit(*n)
+
+    def mouseReleaseEvent(self, e):
+        self.released.emit()
+
+
+class MainWindow(QMainWindow):
+    focus_done = Signal(object)    # sent by the focus-search thread when it finishes
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon(resource_path("formo.ico")))
+        self.setMinimumSize(900, 540)
+        self._fit_to_screen()
+        self.settings = QSettings("BookScanner", "BookScanner")
+
+        # Where scans are saved: the folder the user chose last time, else the default.
+        self.out_root = Path(self.settings.value("out_root", str(OUT_ROOT), str))
+        try:
+            self.out_root.mkdir(parents=True, exist_ok=True)
+        except Exception:                       # saved folder no longer available
+            self.out_root = OUT_ROOT
+            self.out_root.mkdir(parents=True, exist_ok=True)
+
+        self.src = None
+        self.session = Session(self.out_root)
+        self.corners = None
+        self.manual = False
+        self.drag = None
+        self.pv_size = (PREVIEW_W, PREVIEW_H)
+        self.auto = AutoCapture()
+        self.auto.enabled = False
+        self.recent = deque(maxlen=5)  # last frames: capture uses the sharpest one
+        self._tick_n = 0
+        self.sharp_ema = None
+        self.sharp_best = 0.0
+        self.focusing = False          # True while "Find sharpest focus" is running
+        self.focus_done.connect(self._focus_sweep_done)
+
+        self._build_ui()
+        self._build_shortcuts()
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(33)
+        self.update_controls()
+
+    def _fit_to_screen(self):
+        """Never open bigger than the screen (small laptops are 1366x768)."""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.resize(1200, 700)
+            return
+        a = screen.availableGeometry()
+        w, h = min(1400, a.width() - 16), min(900, a.height() - 48)
+        self.resize(max(w, 900), max(h, 540))
+        self.move(a.left() + (a.width() - self.width()) // 2, a.top() + 8)
+
+    def is_small_screen(self):
+        screen = QApplication.primaryScreen()
+        return screen is not None and screen.availableGeometry().height() < 860
+
+    # ------------------------------------------------------------------ UI --
+    def _build_header(self):
+        bar = QFrame()
+        bar.setFixedHeight(58)
+        bar.setObjectName("hdr")
+        bar.setStyleSheet(f"QFrame#hdr{{background:{C['card']}; border-bottom:1px solid {C['border']};}}"
+                          "QLabel{background:transparent;}")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(16, 4, 16, 4)
+        pm = QIcon(resource_path("formo.ico")).pixmap(42, 42)
+        if not pm.isNull():
+            logo = QLabel()
+            logo.setPixmap(pm)
+            h.addWidget(logo)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        title = QLabel("FORMO SCANNER")
+        title.setStyleSheet("color:#4B4E8F; font-size:21px; font-weight:800;")
+        sub = QLabel("Overhead book & document scanning")
+        sub.setStyleSheet("color:#7A7F9E; font-size:12px;")
+        col.addWidget(title)
+        col.addWidget(sub)
+        h.addLayout(col)
+        h.addStretch(1)
+        self.lbl_state = QLabel("")
+        h.addWidget(self.lbl_state)
+        return bar
+
+    def _build_ui(self):
+        self.preview = PreviewLabel()
+        self.preview.pressed.connect(self.on_press)
+        self.preview.moved.connect(self.on_move)
+        self.preview.released.connect(self.on_release)
+
+        self.thumbs = QListWidget()
+        self.thumbs.setViewMode(QListWidget.ViewMode.IconMode)
+        self.thumbs.setFlow(QListWidget.Flow.LeftToRight)
+        self.thumbs.setWrapping(False)
+        self.thumbs.setMovement(QListWidget.Movement.Static)
+        self.thumbs.setIconSize(QSize(84, 104))
+        self.thumbs.setFixedHeight(172)
+        self.thumbs.setToolTip("Saved pages - double-click one to open it")
+        self.thumbs.setStyleSheet(
+            f"QListWidget{{background:{C['base']}; border:1px solid #000000; border-radius:14px; padding:6px;}}"
+            "QListWidget::item{color:#41456A; border-radius:9px; padding:4px;}"
+            f"QListWidget::item:hover{{background:{C['hover_bg']};}}"
+            f"QListWidget::item:selected{{background:{C['select']}; color:#FFFFFF;}}")
+        self.thumbs.itemDoubleClicked.connect(self.open_page)
+
+        left = QVBoxLayout()
+        left.addWidget(self.preview, 1)
+        left.addWidget(self.thumbs)
+
+        # ---- right-hand control panel ----
+        panel = QVBoxLayout()
+        panel.setSpacing(12)
+        panel.setContentsMargins(0, 0, 6, 0)
+
+        # Source
+        self.lbl_src = QLabel("No source connected")
+        self.lbl_src.setWordWrap(True)
+        self.lbl_src.setStyleSheet(f"color:{C['t_teal']}; font-weight:600;")
+        g_src = QGroupBox("1  Source")
+        style_group(g_src, C["g_source"])
+        v = group_layout(g_src)
+        v.addWidget(self.lbl_src)
+        row = QHBoxLayout()
+        self.cmb_cam = QComboBox()
+        for i in range(3):
+            self.cmb_cam.addItem(f"Camera {i}", i)
+        self.btn_find = QPushButton("Find")
+        self.btn_find.setToolTip("Look for connected cameras")
+        self.btn_find.clicked.connect(self.find_cameras)
+        style_button(self.btn_find, C["steel"])
+        self.btn_cam = QPushButton("Connect")
+        self.btn_cam.setToolTip("Connect to the selected camera")
+        self.btn_cam.clicked.connect(self.connect_camera)
+        style_button(self.btn_cam, C["teal"])
+        row.addWidget(self.cmb_cam, 1)
+        row.addWidget(self.btn_find)
+        row.addWidget(self.btn_cam)
+        v.addLayout(row)
+        self.ed_url = QLineEdit(self.settings.value("url", "", str))
+        self.ed_url.setPlaceholderText("Phone stream, e.g. http://192.168.0.13:4747/video")
+        self.ed_url.returnPressed.connect(self.connect_url)
+        v.addWidget(self.ed_url)
+        row2 = QHBoxLayout()
+        self.btn_url = QPushButton("Connect phone stream")
+        self.btn_url.clicked.connect(self.connect_url)
+        style_button(self.btn_url, C["teal"])
+        self.btn_disc = QPushButton("Disconnect")
+        self.btn_disc.setToolTip("Stop the camera or stream")
+        self.btn_disc.clicked.connect(self.disconnect_source)
+        style_button(self.btn_disc, C["red"])
+        row2.addWidget(self.btn_url, 1)
+        row2.addWidget(self.btn_disc)
+        v.addLayout(row2)
+        self.btn_folder = QPushButton("Open test image folder...")
+        self.btn_folder.clicked.connect(self.connect_folder)
+        style_button(self.btn_folder, C["slate"])
+        v.addWidget(self.btn_folder)
+        panel.addWidget(g_src)
+
+        # Scanning
+        g_scan = QGroupBox("2  Scanning")
+        style_group(g_scan, C["g_scan"])
+        v = group_layout(g_scan)
+        v.addWidget(QLabel("Clean-up mode"))
+        self.cmb_mode = QComboBox()
+        self.cmb_mode.addItems(proc.MODE_NAMES)
+        # Remember the last chosen mode between launches (default: Enhanced).
+        saved_mode = self.settings.value("mode", proc.ENHANCED, int)
+        if not 0 <= saved_mode < len(proc.MODE_NAMES):
+            saved_mode = proc.ENHANCED
+        self.cmb_mode.setCurrentIndex(saved_mode)
+        self.cmb_mode.currentIndexChanged.connect(
+            lambda i: self.settings.setValue("mode", i))
+        v.addWidget(self.cmb_mode)
+        self.chk_split = QCheckBox("Split two-page spread")
+        self.chk_split.setChecked(True)
+        style_check(self.chk_split, C["g_scan"])
+        v.addWidget(self.chk_split)
+        v.addWidget(QLabel("Split position (move the blue line)"))
+        self.sld_split = QSlider(Qt.Orientation.Horizontal)
+        self.sld_split.setRange(0, 100)
+        self.sld_split.setValue(50)
+        style_slider(self.sld_split, C["g_scan"])
+        v.addWidget(self.sld_split)
+        self.chk_manual = QCheckBox("Set page corners by hand (drag the dots)")
+        self.chk_manual.toggled.connect(self.toggle_manual)
+        style_check(self.chk_manual, C["g_scan"])
+        v.addWidget(self.chk_manual)
+        panel.addWidget(g_scan)
+
+        # Auto-capture
+        g_auto = QGroupBox("3  Auto-capture (optional)")
+        style_group(g_auto, C["g_auto"])
+        v = group_layout(g_auto)
+        self.chk_auto = QCheckBox("Save pages automatically")
+        self.chk_auto.setToolTip("Works with a camera or phone stream. Off by default.")
+        self.chk_auto.toggled.connect(self.toggle_auto)
+        style_check(self.chk_auto, C["g_auto"])
+        self.chk_hand = QCheckBox("Wait while a hand is in view")
+        self.chk_hand.setChecked(True)
+        self.chk_hand.toggled.connect(lambda on: setattr(self.auto, "use_skin", on))
+        style_check(self.chk_hand, C["g_auto"])
+        v.addWidget(self.chk_auto)
+        v.addWidget(self.chk_hand)
+        panel.addWidget(g_auto)
+
+        # Focus
+        g_focus = QGroupBox("Camera focus")
+        style_group(g_focus, C["g_focus"])
+        v = group_layout(g_focus)
+        self.lbl_focus_note = QLabel("")
+        self.lbl_focus_note.setWordWrap(True)
+        self.lbl_focus_note.setStyleSheet(f"color:{C['t_pink']}; font-size:12px;")
+        v.addWidget(self.lbl_focus_note)
+        self.lbl_sharp = QLabel("Focus quality: -")
+        self.lbl_sharp.setStyleSheet(f"font-weight:700; color:{C['text']};")
+        self.bar_sharp = QProgressBar()
+        self.bar_sharp.setRange(0, 100)
+        self.bar_sharp.setTextVisible(False)
+        self.bar_sharp.setFixedHeight(10)
+        self._sharp_color = None
+        self._set_sharp_color(C["dis_fill"])
+        v.addWidget(self.lbl_sharp)
+        v.addWidget(self.bar_sharp)
+        self.chk_af = QCheckBox("Autofocus (turn off to set focus by hand)")
+        self.chk_af.setChecked(True)
+        style_check(self.chk_af, C["g_focus"])
+        self.chk_af.toggled.connect(self.toggle_autofocus)
+        v.addWidget(self.chk_af)
+        self.chk_exp = QCheckBox("Lock brightness (same light on every page)")
+        self.chk_exp.setToolTip("Freezes the camera's automatic brightness so every page "
+                                "looks equally bright. Turn off if the picture is too dark.")
+        style_check(self.chk_exp, C["g_focus"])
+        self.chk_exp.toggled.connect(self.toggle_exposure)
+        v.addWidget(self.chk_exp)
+        v.addWidget(QLabel("Manual focus (USB camera)"))
+        self.sld_focus = QSlider(Qt.Orientation.Horizontal)
+        self.sld_focus.setRange(0, 255)
+        self.sld_focus.setSingleStep(5)
+        self.sld_focus.setPageStep(15)
+        style_slider(self.sld_focus, C["g_focus"])
+        self.sld_focus.valueChanged.connect(self.on_focus_slider)
+        v.addWidget(self.sld_focus)
+        self.btn_focus = QPushButton("Focus now (auto-focus, then lock)")
+        self.btn_focus.setToolTip("Lets the camera focus on the page once, then locks it "
+                                  "so it cannot hunt while you capture")
+        self.btn_focus.clicked.connect(self.focus_now)
+        style_button(self.btn_focus, C["steel"])
+        v.addWidget(self.btn_focus)
+        self.btn_sweep = QPushButton("Find sharpest focus (about 10 s)")
+        self.btn_sweep.setToolTip("Tries every focus setting and keeps the sharpest one. "
+                                  "Keep the page still while it runs. USB camera only.")
+        self.btn_sweep.clicked.connect(self.focus_sweep)
+        style_button(self.btn_sweep, C["steel"])
+        v.addWidget(self.btn_sweep)
+        panel.addWidget(g_focus)
+        self.g_focus = g_focus
+
+        # Actions
+        self.btn_capture = QPushButton("CAPTURE   (Space)")
+        self.btn_capture.setToolTip("Scan the page now")
+        self.btn_capture.clicked.connect(lambda: self.capture())
+        style_button(self.btn_capture, C["green"], big=True)
+        self.btn_undo = QPushButton("Undo last   (Z)")
+        self.btn_undo.setToolTip("Delete the most recent capture")
+        self.btn_undo.clicked.connect(self.undo)
+        style_button(self.btn_undo, C["amber"])
+        self.btn_pdf = QPushButton("Export PDF   (P)")
+        self.btn_pdf.setToolTip("Combine all pages of this session into one PDF")
+        self.btn_pdf.clicked.connect(self.export)
+        style_button(self.btn_pdf, C["blue"])
+        self.btn_open = QPushButton("Open scan folder")
+        self.btn_open.setToolTip("Show the saved pages in File Explorer")
+        self.btn_open.clicked.connect(self.open_folder)
+        style_button(self.btn_open, C["violet"])
+        self.btn_new = QPushButton("New session")
+        self.btn_new.setToolTip("Start a fresh set of pages")
+        self.btn_new.clicked.connect(self.new_session)
+        style_button(self.btn_new, C["plum"])
+        self.btn_next = QPushButton("Next test image   (N)")
+        self.btn_next.setToolTip("Go to the next image (test folder mode only)")
+        self.btn_next.clicked.connect(self.next_image)
+        style_button(self.btn_next, C["slate"])
+        self.btn_dir = QPushButton("Change save folder...")
+        self.btn_dir.setToolTip("Choose where scans are saved (remembered next time)")
+        self.btn_dir.clicked.connect(self.choose_save_folder)
+        style_button(self.btn_dir, C["slate"])
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        grid.addWidget(self.btn_undo, 0, 0)
+        grid.addWidget(self.btn_pdf, 0, 1)
+        grid.addWidget(self.btn_open, 1, 0)
+        grid.addWidget(self.btn_new, 1, 1)
+        grid.addWidget(self.btn_next, 2, 0, 1, 2)
+        grid.addWidget(self.btn_dir, 3, 0, 1, 2)
+        panel.addStretch(1)
+
+        host = QWidget()
+        host.setLayout(panel)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(host)
+
+        # Capture and the action buttons stay pinned below the scrolling settings,
+        # so they are always visible whatever the window height.
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(8)
+        right.addWidget(scroll, 1)
+        right.addWidget(self.btn_capture)
+        right.addLayout(grid)
+        right_w = QWidget()
+        right_w.setFixedWidth(390)
+        right_w.setLayout(right)
+
+        body = QWidget()
+        lay = QHBoxLayout(body)
+        lay.setContentsMargins(14, 12, 14, 8)
+        lay.setSpacing(14)
+        lay.addLayout(left, 1)
+        lay.addWidget(right_w)
+
+        central = QWidget()
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._build_header())
+        root.addWidget(body, 1)
+        self.setCentralWidget(central)
+
+        self.lbl_pages = QLabel("Pages: 0")
+        self.lbl_pages.setStyleSheet(f"color:{C['t_green']}; font-weight:700; padding:0 10px;")
+        self.lbl_auto = QLabel("")
+        self.statusBar().addPermanentWidget(self.lbl_auto)
+        self.statusBar().addPermanentWidget(self.lbl_pages)
+        self.statusBar().showMessage("Ready - connect a source to start")
+
+    def _build_shortcuts(self):
+        def sc(key, fn):
+            s = QShortcut(QKeySequence(key), self)
+            s.activated.connect(fn)
+        sc(Qt.Key.Key_Space, lambda: self.capture())
+        sc("Z", self.undo)
+        sc("P", self.export)
+        sc("N", self.next_image)
+        sc("Ctrl+Q", self.close)
+
+    # ------------------------------------------------------------- helpers --
+    def say(self, msg, ms=5000):
+        self.statusBar().showMessage(msg, ms)
+        print(msg)
+
+    @property
+    def live(self):
+        return self.src is not None and self.src.is_live
+
+    def is_stream(self):
+        return bool(getattr(self.src, "is_stream", False))
+
+    def mode_index(self):
+        return self.cmb_mode.currentIndex()
+
+    def offset_frac(self):
+        return (self.sld_split.value() - 50) / 1000.0
+
+    def update_controls(self):
+        # Buttons stay clickable; each one explains itself if it cannot act yet.
+        self.chk_auto.setEnabled(self.live)
+        self.chk_hand.setEnabled(self.live)
+        usb = self.usb_cam()
+        self.chk_af.setEnabled(usb)
+        self.sld_focus.setEnabled(usb and not self.chk_af.isChecked())
+        self.btn_focus.setEnabled(usb)
+        self.btn_sweep.setEnabled(usb and not self.focusing)
+        self.chk_exp.setEnabled(usb)
+        if self.src is None:
+            note = "Connect a source to see the focus quality."
+        elif self.is_stream():
+            note = ("Phone stream: this app cannot change the phone's focus. Tap the page on "
+                    "your phone screen to focus (or use DroidCam's focus setting), then "
+                    "watch the bar below until it is full.")
+        elif self.live:
+            note = ("USB camera: it focuses itself. "
+                    "Watch the bar below until it is full.")
+        else:
+            note = "Test image folder: focus is not used."
+        self.lbl_focus_note.setText(note)
+        self.lbl_pages.setText(f"Pages: {self.session.page_count}")
+        if self.src is None:
+            self.lbl_state.setText("●  NO SOURCE")
+            self.lbl_state.setStyleSheet(
+                f"color:{C['text_dim']}; background:transparent;"
+                " padding:5px 14px; font-weight:700;")
+        else:
+            self.lbl_state.setText("●  CONNECTED")
+            self.lbl_state.setStyleSheet(
+                f"color:{C['g_source']}; background:transparent;"
+                " padding:5px 14px; font-weight:700;")
+
+    # ------------------------------------------------------- focus quality --
+    def _set_sharp_color(self, color):
+        if color == self._sharp_color:
+            return
+        self._sharp_color = color
+        self.bar_sharp.setStyleSheet(
+            f"QProgressBar{{background:{C['track']}; border:none; border-radius:5px;}}"
+            f"QProgressBar::chunk{{background:{color}; border-radius:5px;}}")
+
+    def reset_sharpness(self):
+        self.sharp_ema = None
+        self.sharp_best = 0.0
+        self.bar_sharp.setValue(0)
+        self.lbl_sharp.setText("Focus quality: -")
+        self._set_sharp_color(C["dis_fill"])
+
+    def update_sharpness(self, pv):
+        """Live focus meter: how sharp the picture is compared with the best seen recently."""
+        s = proc.sharpness(pv)
+        self.sharp_ema = s if self.sharp_ema is None else 0.6 * self.sharp_ema + 0.4 * s
+        self.sharp_best = max(self.sharp_best * 0.995, self.sharp_ema)  # peak fades slowly
+        pct = int(round(100.0 * self.sharp_ema / max(self.sharp_best, 1e-6)))
+        pct = max(0, min(100, pct))
+        if pct >= 85:
+            word, color = "sharp", C["ok"]
+        elif pct >= 60:
+            word, color = "ok - fine-tune the focus", C["mid"]
+        else:
+            word, color = "blurry - tap to focus", C["bad"]
+        self.bar_sharp.setValue(pct)
+        self.lbl_sharp.setText(f"Focus quality: {pct}%  ({word})")
+        self._set_sharp_color(color)
+
+    # -------------------------------------------------------------- sources --
+    def find_cameras(self):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            cams = list_cameras()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.cmb_cam.clear()
+        for i in cams:
+            self.cmb_cam.addItem(f"Camera {i}", i)
+        if not cams:
+            self.cmb_cam.addItem("No camera found", -1)
+            self.say("No camera found. Try the phone stream or a test folder.")
+        else:
+            self.say(f"Found camera(s): {cams}")
+
+    def open_source(self, factory):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            new = factory()
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Cannot open source", str(e))
+            return False
+        QApplication.restoreOverrideCursor()
+        if self.src is not None:
+            self.src.close()
+        self.src = new
+        self.recent.clear()
+        self.corners = None
+        self.auto.reset()
+        self.reset_sharpness()
+        self.lbl_src.setText(self.src.info)
+        # Auto-capture stays OFF until you tick the box: pages are only saved
+        # when you click Capture (or press Space).
+        self.chk_auto.blockSignals(True)
+        self.chk_auto.setChecked(False)
+        self.chk_auto.blockSignals(False)
+        self.auto.enabled = False
+        if self.live and not self.is_stream():
+            self.src.set_autofocus(True)
+        self.chk_af.blockSignals(True)
+        self.chk_af.setChecked(True)
+        self.chk_af.blockSignals(False)
+        self.chk_exp.blockSignals(True)
+        self.chk_exp.setChecked(False)
+        self.chk_exp.blockSignals(False)
+        self.update_controls()
+        self.say(f"Connected: {self.src.info}")
+        return True
+
+    def connect_camera(self):
+        idx = self.cmb_cam.currentData()
+        if idx is None or idx < 0:
+            self.say("No camera selected. Press Find first, or use the phone stream.")
+            return
+        self.open_source(lambda: Camera(int(idx)))
+
+    def connect_url(self):
+        url = self.ed_url.text().strip()
+        if not url:
+            self.say("Type the phone stream address first.")
+            return
+        if self.open_source(lambda: Camera(url)):
+            self.settings.setValue("url", url)
+
+    def connect_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder of test images")
+        if folder:
+            self.open_source(lambda: FolderSource(folder))
+
+    def disconnect_source(self):
+        if self.src is None:
+            self.say("Nothing is connected.")
+            return
+        if self.focusing:
+            self.say("Focus search is running - wait a few seconds, then disconnect.")
+            return
+        self.src.close()
+        self.src = None
+        self.recent.clear()
+        self.corners = None
+        self.drag = None
+        self.auto.reset()
+        self.auto.enabled = False
+        self.chk_auto.blockSignals(True)
+        self.chk_auto.setChecked(False)
+        self.chk_auto.blockSignals(False)
+        if self.chk_manual.isChecked():
+            self.chk_manual.setChecked(False)
+        self.lbl_src.setText("No source connected")
+        self.lbl_auto.setText("")
+        self.reset_sharpness()
+        self.preview.reset()
+        self.update_controls()
+        self.say("Disconnected")
+
+    # ---------------------------------------------------------------- loop --
+    def make_preview(self, frame):
+        h, w = frame.shape[:2]
+        s = min(PREVIEW_W / w, PREVIEW_H / h, 1.0)
+        pv = cv2.resize(frame, (int(w * s), int(h * s)), interpolation=cv2.INTER_LINEAR)
+        self.pv_size = (pv.shape[1], pv.shape[0])
+        return pv
+
+    def update_auto_corners(self, pv):
+        c = proc.detect_page(pv)
+        if c is None:
+            return
+        if self.corners is not None and np.abs(self.corners - c).max() < 0.1:
+            self.corners = 0.6 * self.corners + 0.4 * c
+        else:
+            self.corners = c
+
+    def tick(self):
+        if self.src is None:
+            return
+        frame = self.src.read()
+        if frame is None:
+            return
+        if self.live and (not self.recent or frame is not self.recent[-1]):
+            self.recent.append(frame)
+        pv = self.make_preview(frame)
+        if not self.manual:
+            self.update_auto_corners(pv)
+        self._tick_n += 1
+        if self.live and self._tick_n % 4 == 0:
+            self.update_sharpness(pv)
+        # Auto-capture is paused while the focus search moves the lens.
+        if self.live and not self.focusing and self.auto.update(pv):
+            self.capture(auto=True)
+        self.lbl_auto.setText(self.auto.status_text() if self.live else "")
+        self.draw(pv)
+        self.preview.show_frame(pv)
+
+    def draw(self, pv):
+        pw, ph = self.pv_size
+        if self.corners is not None:
+            pts = (self.corners * np.array([pw, ph])).astype(np.int32)
+            col = YELLOW if self.manual else GREEN
+            cv2.polylines(pv, [pts], True, col, 3, cv2.LINE_AA)
+            if self.manual:
+                for p in pts:
+                    cv2.circle(pv, (int(p[0]), int(p[1])), 11, col, -1, cv2.LINE_AA)
+            if self.chk_split.isChecked():
+                t = 0.5 + self.offset_frac()
+                top = pts[0] + (pts[1] - pts[0]) * t
+                bot = pts[3] + (pts[2] - pts[3]) * t
+                cv2.line(pv, (int(top[0]), int(top[1])), (int(bot[0]), int(bot[1])),
+                         CYAN, 2, cv2.LINE_AA)
+        else:
+            cv2.putText(pv, "No page found - tick 'Set page corners by hand'", (10, ph - 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, RED, 2, cv2.LINE_AA)
+
+    # ---------------------------------------------------- manual corners ----
+    def toggle_manual(self, on):
+        self.manual = on
+        if on and self.corners is None:
+            self.corners = np.array([[.1, .1], [.9, .1], [.9, .9], [.1, .9]], dtype=np.float32)
+        if not on:
+            self.corners = None
+        self.say("Drag the four blue dots onto the page corners." if on else "Automatic corners")
+
+    def on_press(self, x, y):
+        if not self.manual or self.corners is None:
+            return
+        d = np.hypot(self.corners[:, 0] - x, self.corners[:, 1] - y)
+        if d.min() < 0.05:
+            self.drag = int(d.argmin())
+
+    def on_move(self, x, y):
+        if self.drag is not None and self.corners is not None:
+            self.corners[self.drag] = [x, y]
+
+    def on_release(self):
+        self.drag = None
+
+    # ------------------------------------------------------------- actions --
+    def toggle_auto(self, on):
+        self.auto.enabled = on
+        self.auto.reset()
+        self.say("Auto-capture on: save the first page with Capture, then turn pages."
+                 if on else "Auto-capture off")
+
+    # ----------------------------------------------------------- focus ------
+    def usb_cam(self):
+        return self.live and not self.is_stream()
+
+    def toggle_autofocus(self, on):
+        if not self.usb_cam():
+            return
+        self.src.set_autofocus(on)
+        if not on:
+            pos = int(self.src.get_focus())
+            self.src.set_focus(pos)
+            self.sld_focus.blockSignals(True)
+            self.sld_focus.setValue(max(0, min(255, pos)))
+            self.sld_focus.blockSignals(False)
+        self.sld_focus.setEnabled(not on)
+
+    def toggle_exposure(self, on):
+        if not self.usb_cam():
+            return
+        self.src.lock_exposure(on)
+        self.say("Brightness locked. Untick it if the picture looks too dark."
+                 if on else "Brightness is automatic again")
+
+    def on_focus_slider(self, value):
+        if self.usb_cam() and not self.chk_af.isChecked() and not self.focusing:
+            self.src.set_focus(value)
+
+    def focus_now(self):
+        if not self.usb_cam():
+            self.say("Focus control only works with a USB camera. "
+                     "For a phone stream, tap the page on the phone screen.")
+            return
+        if self.focusing:
+            return
+        self.src.set_autofocus(True)
+        self.say("Focusing... keep the book still", 3000)
+        QTimer.singleShot(1800, self._lock_focus)
+
+    def _lock_focus(self):
+        if not self.usb_cam():
+            return
+        pos = int(self.src.get_focus())
+        self.src.set_autofocus(False)
+        self.src.set_focus(pos)
+        self.chk_af.blockSignals(True)
+        self.chk_af.setChecked(False)
+        self.chk_af.blockSignals(False)
+        self.sld_focus.blockSignals(True)
+        self.sld_focus.setValue(max(0, min(255, pos)))
+        self.sld_focus.blockSignals(False)
+        self.sld_focus.setEnabled(True)
+        self.say(f"Focus locked at {pos}. Fine-tune with the slider if needed.")
+
+    def focus_sweep(self):
+        """Try every focus setting in a background thread and keep the sharpest one."""
+        if not self.usb_cam():
+            self.say("Focus search only works with a USB camera. "
+                     "For a phone stream, tap the page on the phone screen.")
+            return
+        if self.focusing:
+            return
+        self.focusing = True
+        self.btn_sweep.setEnabled(False)
+        self.say("Finding sharpest focus... keep the page still", 30000)
+        src = self.src
+
+        def job():                       # background thread: never touch widgets here
+            try:
+                v = src.find_best_focus()
+            except Exception:
+                v = None
+            self.focus_done.emit(v)      # the window picks the result up safely
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _focus_sweep_done(self, v):
+        self.focusing = False
+        self.btn_sweep.setEnabled(self.usb_cam())
+        if v is None:
+            self.say("Focus search is not supported on this camera.")
+            return
+        if not self.usb_cam():           # camera was closed while the search ran
+            return
+        self.chk_af.blockSignals(True)
+        self.chk_af.setChecked(False)
+        self.chk_af.blockSignals(False)
+        self.sld_focus.blockSignals(True)
+        self.sld_focus.setValue(max(0, min(255, int(v))))
+        self.sld_focus.blockSignals(False)
+        self.sld_focus.setEnabled(True)
+        self.say(f"Best focus found: {v}. Fine-tune with the slider if needed.", 8000)
+
+    def grab_burst(self, seconds=0.35, max_frames=10):
+        """Collect a few brand-new frames so capture can keep the sharpest one."""
+        frames, last = [], None
+        end = time.time() + seconds
+        while time.time() < end and len(frames) < max_frames:
+            f = self.src.read()
+            if f is not None and f is not last:
+                frames.append(f)
+                last = f
+            else:
+                time.sleep(0.01)
+        return frames
+
+    def capture(self, auto=False):
+        if self.src is None:
+            self.say("Connect a camera, phone stream or test folder first.")
+            return
+        if self.focusing:
+            self.say("Focus search is running - wait a few seconds.")
+            return
+        t0 = time.time()
+        frame = None
+        if self.live:
+            frame = proc.pick_sharpest(list(self.recent) + self.grab_burst())
+        if frame is None:
+            frame = self.src.read()
+        if frame is None:
+            self.say("No picture yet - wait a moment and try again.")
+            return
+        no_page = self.corners is None
+        split = self.chk_split.isChecked()
+        self.timer.stop()  # no new frames while we process and save
+        try:
+            self.say("Saving...", 60000)
+            QApplication.processEvents()
+            imgs = proc.process_capture(frame, self.corners, split, self.mode_index(),
+                                        self.offset_frac())
+            paths = self.session.save(imgs, split)
+            self.add_thumbs(paths, imgs)
+            self.auto.mark_captured()
+            if not self.live:
+                self.src.advance()
+                if not self.manual:
+                    self.corners = None
+                self.lbl_src.setText(self.src.info)
+            names = ", ".join(p.name for p in paths)
+            self.say(("Auto-saved " if auto else "Saved ") + names
+                     + f"  ({(time.time() - t0) * 1000:.0f} ms)"
+                     + ("  - no page found, saved the full photo" if no_page else "")
+                     + ("  - looks soft: press Focus now"
+                        if self.live and self.bar_sharp.value() < 70 else ""))
+        except Exception as e:
+            QMessageBox.warning(self, "Could not save", str(e))
+        finally:
+            self.timer.start(33)
+        self.update_controls()
+
+    def add_thumbs(self, paths, imgs):
+        for p, im in zip(paths, imgs):
+            if im.ndim == 2:
+                im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
+            h, w = im.shape[:2]
+            s = 130.0 / h
+            th = cv2.resize(im, (max(1, int(w * s)), 130), interpolation=cv2.INTER_AREA)
+            rgb = cv2.cvtColor(th, cv2.COLOR_BGR2RGB)
+            q = QImage(rgb.data, rgb.shape[1], rgb.shape[0], 3 * rgb.shape[1],
+                       QImage.Format.Format_RGB888).copy()
+            item = QListWidgetItem(QIcon(QPixmap.fromImage(q)), Path(p).name)
+            item.setData(Qt.ItemDataRole.UserRole, str(p))
+            self.thumbs.addItem(item)
+            self.thumbs.scrollToItem(item)
+
+    def undo(self):
+        removed = self.session.undo()
+        if not removed:
+            self.say("Nothing to undo")
+            return
+        gone = {Path(p).name for p in removed}
+        for i in reversed(range(self.thumbs.count())):
+            if self.thumbs.item(i).text() in gone:
+                self.thumbs.takeItem(i)
+        self.say("Deleted " + ", ".join(sorted(gone)))
+        self.update_controls()
+
+    def export(self):
+        if self.session.page_count == 0:
+            self.say("No pages yet - capture at least one page first.")
+            return
+        try:
+            path, n = export_pdf(self.session.dir)
+        except Exception as e:
+            QMessageBox.warning(self, "PDF export failed", str(e))
+            return
+        self.say(f"PDF with {n} pages saved: {path}", 10000)
+        box = QMessageBox(self)
+        box.setWindowTitle("PDF saved")
+        box.setText(f"PDF with {n} pages saved:\n{path}")
+        box.setStandardButtons(QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Ok)
+        if box.exec() == QMessageBox.StandardButton.Open:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def next_image(self):
+        if self.src is None or self.live:
+            self.say("'Next test image' only works in test folder mode.")
+            return
+        self.src.advance()
+        if not self.manual:
+            self.corners = None
+        self.lbl_src.setText(self.src.info)
+
+    def open_folder(self):
+        d = Path(self.session.dir)
+        if not d.exists():
+            d = self.out_root
+        d.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
+
+    def open_page(self, item):
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def new_session(self):
+        if self.session.page_count and QMessageBox.question(
+                self, "New session",
+                "Start a new session? The pages saved so far stay in their folder.") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        self.session = Session(self.out_root)
+        self.thumbs.clear()
+        self.auto.reset()
+        self.auto.enabled = self.live and self.chk_auto.isChecked()
+        self.update_controls()
+        self.say("New session started")
+
+    def choose_save_folder(self):
+        """Let the user pick where scans are saved. The choice is remembered."""
+        folder = QFileDialog.getExistingDirectory(
+            self, "Choose where scans are saved", str(self.out_root))
+        if not folder:
+            return
+        new_root = Path(folder)
+        try:
+            new_root.mkdir(parents=True, exist_ok=True)
+            probe = new_root / ".write_test"          # check that we can write there
+            probe.write_text("ok")
+            probe.unlink()
+        except Exception as e:
+            QMessageBox.warning(self, "Cannot use this folder", str(e))
+            return
+        self.out_root = new_root
+        self.settings.setValue("out_root", str(new_root))
+        self.session = Session(self.out_root)         # new session in the new place
+        self.thumbs.clear()
+        self.auto.reset()
+        self.auto.enabled = self.live and self.chk_auto.isChecked()
+        self.update_controls()
+        self.say(f"Scans will be saved in: {self.out_root}", 10000)
+
+    def closeEvent(self, e):
+        self.timer.stop()
+        if self.src is not None:
+            self.src.close()
+        super().closeEvent(e)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=APP_NAME + " desktop app")
+    ap.add_argument("--camera", type=int, help="connect to this camera number at start")
+    ap.add_argument("--url", help="connect to this phone/IP camera stream at start")
+    ap.add_argument("--folder", help="open this test image folder at start")
+    args = ap.parse_args()
+
+    if sys.platform.startswith("win"):
+        try:  # lets Windows show our icon on the taskbar instead of Python's
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Formo.Scanner.1")
+        except Exception:
+            pass
+
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setWindowIcon(QIcon(resource_path("formo.ico")))
+    apply_theme(app)
+    win = MainWindow()
+    if win.is_small_screen():
+        win.showMaximized()      # small laptop screens: use all the space, buttons always fit
+    else:
+        win.show()
+    if args.url:
+        win.ed_url.setText(args.url)
+        win.connect_url()
+    elif args.camera is not None:
+        win.open_source(lambda: Camera(args.camera))
+    elif args.folder:
+        win.open_source(lambda: FolderSource(args.folder))
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
