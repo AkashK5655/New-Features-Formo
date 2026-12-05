@@ -1,0 +1,10 @@
+Health Centre Visit Register
+Patient Arjun Patel age 34
+Complaint fever and cough
+Treatment rest and fluids
+Patient Meena Joshi age 28
+Complaint headache
+Treatment tablet twice daily
+Patient Ravi Nair age 52
+Complaint back pain
+Treatment physiotherapy

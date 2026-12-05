@@ -1,0 +1,12 @@
+Village Rampur Birth Register
+Entry 1201 Name Ramesh Kumar
+Date of birth 12 May 1998
+Father Suresh Kumar
+Mother Sunita Devi
+Entry 1202 Name Anita Sharma
+Date of birth 3 June 1999
+Father Mohan Sharma
+Mother Kavita Sharma
+Entry 1203 Name Imran Khan
+Date of birth 21 July 2000
+Father Rashid Khan

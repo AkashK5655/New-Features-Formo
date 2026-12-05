@@ -1,0 +1,10 @@
+School Admission Register 2026
+Student Priya Rao class 5
+Admission number 3301
+Student Karan Mehta class 6
+Admission number 3302
+Student Fatima Ali class 4
+Admission number 3303
+Student Deepak Roy class 7
+Admission number 3304
+Student Sneha Iyer class 3

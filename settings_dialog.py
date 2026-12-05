@@ -9,6 +9,9 @@ Calibrating: load a real page (a flattened page photo works best), move one
 setting at a time and watch the right-hand picture. Tick "Zoom in" to judge
 stroke thickness at full size. "Save copy as..." writes the settings to a JSON
 file that cer_test.py can compare on your real pages.
+
+"Calibrate lighting" measures a photo of a plain white sheet and sets
+Maximum shadow lift and White paper for you (see calibrate.py).
 """
 import copy
 import time
@@ -17,11 +20,13 @@ import cv2
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
-                               QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-                               QLabel, QMessageBox, QPushButton, QScrollArea,
-                               QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
+                               QDoubleSpinBox, QFileDialog, QFormLayout,
+                               QGroupBox, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QScrollArea, QSizePolicy, QSpinBox,
+                               QVBoxLayout, QWidget)
 
+import calibrate
 import enhance_config as ecfg
 import processor as proc
 
@@ -42,7 +47,7 @@ class EnhancementSettingsDialog(QDialog):
     def __init__(self, parent=None, sample_bgr=None, mode=proc.ENHANCED):
         super().__init__(parent)
         self.setWindowTitle("Enhancement settings")
-        self.resize(1300, 800)
+        self._fit_to_screen()
         self.cfg = copy.deepcopy(proc.CONFIG)
         self._widgets = {}
         self._loading = False
@@ -65,6 +70,17 @@ class EnhancementSettingsDialog(QDialog):
         else:
             self.lbl_status.setText("Load a sample page to see a preview.")
 
+    def _fit_to_screen(self):
+        """Open at most 1300x800, and never bigger than the usable screen
+        (so Save is not hidden behind the Windows taskbar)."""
+        w, h = 1300, 800
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            w = min(w, int(avail.width() * 0.92))
+            h = min(h, int(avail.height() * 0.88))
+        self.resize(w, h)
+
     # ----------------------------------------------------------- layout ----
     def _build_controls(self):
         host = QWidget()
@@ -79,6 +95,12 @@ class EnhancementSettingsDialog(QDialog):
         self.cmb_preset.activated.connect(self._on_preset)
         top.addWidget(self.cmb_preset, 1)
         col.addLayout(top)
+
+        b_cal = QPushButton("Calibrate lighting (blank page)...")
+        b_cal.setToolTip("Choose a photo of one plain white sheet filling the "
+                         "frame. Sets Maximum shadow lift and White paper.")
+        b_cal.clicked.connect(self._calibrate)
+        col.addWidget(b_cal)
 
         groups = {}
         for key, kind, group, label, tip, lo, hi, step, extra in ecfg.FIELDS:
@@ -153,6 +175,7 @@ class EnhancementSettingsDialog(QDialog):
         col.addLayout(pics, 1)
 
         self.lbl_status = QLabel("")
+        self.lbl_status.setWordWrap(True)
         col.addWidget(self.lbl_status)
 
         btns = QHBoxLayout()
@@ -226,6 +249,40 @@ class EnhancementSettingsDialog(QDialog):
         self._set_controls(self.cfg)
         self.cmb_preset.setCurrentIndex(-1)
         self._schedule()
+
+    # -------------------------------------------------------- calibration --
+    def _calibrate(self):
+        """Measure a photo of a plain white sheet and set shadow lift / white paper."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose a photo of a plain white page", "",
+            "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff)")
+        if not path:
+            return
+        img = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            QMessageBox.warning(self, "Cannot open", "That image could not be read.")
+            return
+        try:
+            m, changes, warnings = calibrate.calibrate_from_image(img)
+        except Exception as e:
+            QMessageBox.warning(self, "Calibration failed", str(e))
+            return
+        self._read_controls()
+        for k, v in changes.items():
+            setattr(self.cfg, k, v)
+        ecfg.clamp(self.cfg)
+        self._set_controls(self.cfg)
+        self.cmb_preset.setCurrentIndex(-1)
+        self._schedule()
+        msg = (f"Calibrated: shadow lift {self.cfg.max_gain:.2f}, "
+               f"white paper {'on' if self.cfg.white_background else 'off'} "
+               f"(unevenness {m['unevenness'] * 100:.0f}%, "
+               f"tint {m['tint'] * 100:.0f}%).")
+        if warnings:
+            msg += " Warning: " + " ".join(warnings)
+        self.lbl_status.setText(msg)
+        if warnings:
+            QMessageBox.information(self, "Lighting check", "\n\n".join(warnings))
 
     # ---------------------------------------------------------- preview ----
     def _load_sample(self):
