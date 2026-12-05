@@ -37,6 +37,7 @@ from autocapture import AutoCapture
 from camera import Camera, FolderSource, list_cameras
 from pdf_exporter import export_pdf
 from session import Session
+from settings_dialog import EnhancementSettingsDialog   # enhancement settings window
 
 APP_NAME = "FORMO Scanner"
 PREVIEW_W, PREVIEW_H = 1280, 720
@@ -139,6 +140,7 @@ QCheckBox {{ color:{C['text']}; spacing:8px; }}
 QCheckBox::indicator {{ width:18px; height:18px; border-radius:5px; border:2px solid {C['idle']};
                        background:transparent; }}
 QCheckBox::indicator:hover {{ border:2px solid {C['accent']}; }}
+QCheckBox::indicator:checked {{ background:{C['select']}; border:2px solid {C['select']}; }}
 QScrollArea {{ border:none; background:transparent; }}
 QScrollBar:vertical {{ background:{C['bg_deep']}; width:10px; border-radius:5px; }}
 QScrollBar::handle:vertical {{ background:{C['dis_fill']}; border-radius:5px; min-height:30px; }}
@@ -314,6 +316,8 @@ class MainWindow(QMainWindow):
         self._tick_n = 0
         self.sharp_ema = None
         self.sharp_best = 0.0
+        self.locked_focus = None       # focus value to hold while autofocus is off
+        self._soft = 0                 # how many clarity checks in a row looked soft
         self.focusing = False          # True while "Find sharpest focus" is running
         self.focus_done.connect(self._focus_sweep_done)
 
@@ -458,6 +462,12 @@ class MainWindow(QMainWindow):
         self.cmb_mode.currentIndexChanged.connect(
             lambda i: self.settings.setValue("mode", i))
         v.addWidget(self.cmb_mode)
+        # Enhancement settings window (shadows, ink darkness, sharpening, B&W ...)
+        self.btn_enh = QPushButton("Enhancement settings...")
+        self.btn_enh.setToolTip("Tune shadows, ink darkness, sharpening and B&W")
+        self.btn_enh.clicked.connect(self.open_enh_settings)
+        style_button(self.btn_enh, C["steel"])
+        v.addWidget(self.btn_enh)
         self.chk_split = QCheckBox("Split two-page spread")
         self.chk_split.setChecked(True)
         style_check(self.chk_split, C["g_scan"])
@@ -678,7 +688,7 @@ class MainWindow(QMainWindow):
                 f"color:{C['text_dim']}; background:transparent;"
                 " padding:5px 14px; font-weight:700;")
         else:
-            self.lbl_state.setText("●  CONNECTED")
+            self.lbl_state.setText("●  CONNECTED" if self.live else "●  TEST FOLDER")
             self.lbl_state.setStyleSheet(
                 f"color:{C['g_source']}; background:transparent;"
                 " padding:5px 14px; font-weight:700;")
@@ -693,6 +703,8 @@ class MainWindow(QMainWindow):
             f"QProgressBar::chunk{{background:{color}; border-radius:5px;}}")
 
     def reset_sharpness(self):
+        self.locked_focus = None
+        self._soft = 0
         self.sharp_ema = None
         self.sharp_best = 0.0
         self.bar_sharp.setValue(0)
@@ -703,7 +715,9 @@ class MainWindow(QMainWindow):
         """Live focus meter: how sharp the picture is compared with the best seen recently."""
         s = proc.sharpness(pv)
         self.sharp_ema = s if self.sharp_ema is None else 0.6 * self.sharp_ema + 0.4 * s
-        self.sharp_best = max(self.sharp_best * 0.995, self.sharp_ema)  # peak fades slowly
+        # While focus is locked the best value does not fade, so blur cannot become "normal".
+        fade = 0.995 if self.locked_focus is None else 1.0
+        self.sharp_best = max(self.sharp_best * fade, self.sharp_ema)
         pct = int(round(100.0 * self.sharp_ema / max(self.sharp_best, 1e-6)))
         pct = max(0, min(100, pct))
         if pct >= 85:
@@ -715,6 +729,27 @@ class MainWindow(QMainWindow):
         self.bar_sharp.setValue(pct)
         self.lbl_sharp.setText(f"Focus quality: {pct}%  ({word})")
         self._set_sharp_color(color)
+        if self.locked_focus is not None:
+            # Warn only if it stays soft for about 2 s (a page being turned is ignored).
+            self._soft = self._soft + 1 if pct < 70 else 0
+            if self._soft and self._soft % 15 == 0:
+                self.say("Page looks soft - check it, then press Focus now if it stays blurry.")
+
+    def hold_focus(self, pos):
+        """Remember the focus value and start a new clarity reference for it."""
+        self.locked_focus = int(pos)
+        self.sharp_ema = None
+        self.sharp_best = 0.0
+        self._soft = 0
+
+    def keep_focus_locked(self):
+        """Some cameras change focus by themselves (for example after a page turn): undo it."""
+        if self.locked_focus is None or self.focusing or not self.usb_cam():
+            return
+        if abs(self.src.get_focus() - self.locked_focus) > 2:
+            self.src.set_autofocus(False)
+            self.src.set_focus(self.locked_focus)
+            self.say("Focus had changed - locked it again.")
 
     # -------------------------------------------------------------- sources --
     def find_cameras(self):
@@ -844,6 +879,8 @@ class MainWindow(QMainWindow):
         self._tick_n += 1
         if self.live and self._tick_n % 4 == 0:
             self.update_sharpness(pv)
+        if self._tick_n % 30 == 0:        # about once a second
+            self.keep_focus_locked()
         # Auto-capture is paused while the focus search moves the lens.
         if self.live and not self.focusing and self.auto.update(pv):
             self.capture(auto=True)
@@ -908,12 +945,15 @@ class MainWindow(QMainWindow):
         if not self.usb_cam():
             return
         self.src.set_autofocus(on)
-        if not on:
+        if on:
+            self.locked_focus = None
+        else:
             pos = int(self.src.get_focus())
             self.src.set_focus(pos)
             self.sld_focus.blockSignals(True)
             self.sld_focus.setValue(max(0, min(255, pos)))
             self.sld_focus.blockSignals(False)
+            self.hold_focus(pos)
         self.sld_focus.setEnabled(not on)
 
     def toggle_exposure(self, on):
@@ -926,6 +966,7 @@ class MainWindow(QMainWindow):
     def on_focus_slider(self, value):
         if self.usb_cam() and not self.chk_af.isChecked() and not self.focusing:
             self.src.set_focus(value)
+            self.hold_focus(value)
 
     def focus_now(self):
         if not self.usb_cam():
@@ -934,6 +975,7 @@ class MainWindow(QMainWindow):
             return
         if self.focusing:
             return
+        self.locked_focus = None
         self.src.set_autofocus(True)
         self.say("Focusing... keep the book still", 3000)
         QTimer.singleShot(1800, self._lock_focus)
@@ -951,6 +993,7 @@ class MainWindow(QMainWindow):
         self.sld_focus.setValue(max(0, min(255, pos)))
         self.sld_focus.blockSignals(False)
         self.sld_focus.setEnabled(True)
+        self.hold_focus(pos)
         self.say(f"Focus locked at {pos}. Fine-tune with the slider if needed.")
 
     def focus_sweep(self):
@@ -962,6 +1005,7 @@ class MainWindow(QMainWindow):
         if self.focusing:
             return
         self.focusing = True
+        self.locked_focus = None
         self.btn_sweep.setEnabled(False)
         self.say("Finding sharpest focus... keep the page still", 30000)
         src = self.src
@@ -990,6 +1034,9 @@ class MainWindow(QMainWindow):
         self.sld_focus.setValue(max(0, min(255, int(v))))
         self.sld_focus.blockSignals(False)
         self.sld_focus.setEnabled(True)
+        self.src.set_autofocus(False)
+        self.src.set_focus(int(v))
+        self.hold_focus(v)
         self.say(f"Best focus found: {v}. Fine-tune with the slider if needed.", 8000)
 
     def grab_burst(self, seconds=0.35, max_frames=10):
@@ -1004,6 +1051,34 @@ class MainWindow(QMainWindow):
             else:
                 time.sleep(0.01)
         return frames
+
+    def _fit_dialog(self, dlg):
+        """Keep a pop-up window smaller than the screen, so its buttons stay visible."""
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        a = screen.availableGeometry()                     # screen without the taskbar
+        w, h = min(1100, a.width() - 80), min(760, a.height() - 80)
+        dlg.setMinimumSize(min(800, w), min(480, h))
+        dlg.resize(w, h)
+        dlg.move(a.left() + (a.width() - w) // 2, a.top() + 8)
+
+    def open_enh_settings(self):
+        """Open the enhancement settings window, with the current page as the sample."""
+        sample = None
+        frame = self.src.read() if self.src is not None else None
+        if frame is not None:
+            sample = (proc.warp_page(frame, self.corners)
+                      if self.corners is not None else frame)
+        self.timer.stop()  # no preview or auto-capture while the window is open
+        try:
+            dlg = EnhancementSettingsDialog(self, sample_bgr=sample,
+                                            mode=self.mode_index())
+            self._fit_dialog(dlg)
+            dlg.exec()
+        finally:
+            self.auto.reset()
+            self.timer.start(33)
 
     def capture(self, auto=False):
         if self.src is None:
