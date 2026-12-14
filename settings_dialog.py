@@ -157,8 +157,8 @@ class EnhancementSettingsDialog(QDialog):
         bar.addWidget(self.btn_load)
         bar.addWidget(QLabel("Preview mode"))
         self.cmb_mode = QComboBox()
-        self.cmb_mode.addItems(["Enhanced Document", "Clean B&W"])
-        self.cmb_mode.setCurrentIndex(1 if mode == proc.BW else 0)
+        self.cmb_mode.addItems(["Original Color", "Enhanced Document", "Clean B&W"])
+        self.cmb_mode.setCurrentIndex(mode)
         self.cmb_mode.currentIndexChanged.connect(self._schedule)
         bar.addWidget(self.cmb_mode)
         self.chk_zoom = QCheckBox("Zoom in (centre, full size)")
@@ -308,7 +308,7 @@ class EnhancementSettingsDialog(QDialog):
         if self._sample is None:
             return
         cfg = ecfg.clamp(copy.deepcopy(self.cfg))
-        mode = proc.BW if self.cmb_mode.currentIndex() == 1 else proc.ENHANCED
+        mode = (proc.ORIGINAL, proc.ENHANCED, proc.BW)[self.cmb_mode.currentIndex()]
         t0 = time.time()
         try:
             after = proc.enhance(self._sample, mode, cfg)

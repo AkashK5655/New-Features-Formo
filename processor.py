@@ -12,6 +12,9 @@ moved or reshaped:
   3. shadow flattening on L only    (settings: paper_kernel_frac, max_gain)
   4. ink darkening: levels + gamma  (settings: gamma, black/white point)
   5. sharpen brightness only        (settings: sharpen, sigma, threshold)
+  5b. keep original colours         (settings: keep_paper_tone: shadows and
+                                     ink only, colours never change)
+  5c. original-mode text darkening  (opt-in: original_ink_enabled)
   6. colour boost, neutral paper    (settings: chroma_boost, white_background)
   B&W mode: flatten, then local Wolf/Sauvola threshold (pure OpenCV/NumPy).
 
@@ -275,6 +278,97 @@ def deep_clean(img):
 
 # ------------------------------------------------------------ enhancers -----
 
+def paper_mask(img):
+    """Soft 0..1 mask: 1 on the paper, 0 on a coloured desk / cardboard.
+
+    Paper has almost no colour, a desk usually has more. Works on a small copy.
+    If the picture is all paper (no desk found), the mask is all 1.
+    """
+    h, w = img.shape[:2]
+    s = 400.0 / max(h, w)
+    small = cv2.resize(img, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    a = cv2.GaussianBlur(lab[..., 1], (0, 0), 4)
+    b = cv2.GaussianBlur(lab[..., 2], (0, 0), 4)
+    # colour strength relative to brightness: dark cardboard has small chroma
+    # in absolute terms, but is still clearly coloured compared with paper
+    chroma = np.hypot(a - 128.0, b - 128.0) / (0.3 + lab[..., 0] / 255.0)
+    c8 = np.clip(chroma * 6.0, 0, 255).astype(np.uint8)
+    otsu, _ = cv2.threshold(c8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    otsu /= 6.0
+    lo, hi = chroma[chroma < otsu], chroma[chroma >= otsu]
+    if lo.size == 0 or hi.size == 0 or np.median(hi) - np.median(lo) < 8.0:
+        return np.ones((h, w), np.float32)            # no desk: all paper
+    # strict: close to the paper's own colour, so desk next to the page is excluded
+    thr = float(np.median(lo)) + 0.35 * (float(np.median(hi)) - float(np.median(lo)))
+    m = (chroma < thr).astype(np.uint8) * 255
+    k = max(5, int(max(m.shape) * 0.03)) | 1
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    keep = np.zeros_like(m)
+    for c in cnts:
+        if cv2.contourArea(c) > 0.02 * m.size:
+            cv2.drawContours(keep, [c], -1, 255, -1)  # filled: stamps / text inside stay paper
+    if keep.mean() < 0.15 * 255:
+        return np.ones((h, w), np.float32)
+    e = max(3, int(max(keep.shape) * 0.012)) | 1
+    keep = cv2.erode(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (e, e)))
+    keep = cv2.GaussianBlur(keep.astype(np.float32) / 255.0, (0, 0), 2.0)
+    return cv2.resize(keep, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def darken_original_ink(img, cfg):
+    """Darken page content relative to local paper while preserving its colours."""
+    if not cfg.ink_enabled or cfg.gamma <= 1.0:
+        return img
+
+    mask = paper_mask(img)
+    l = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[..., 0]
+    l_for_bg = np.where(mask > 0.5, l, np.uint8(255)).astype(np.uint8) \
+        if mask.min() < 0.5 else l
+    bg = np.maximum(estimate_paper(l_for_bg, cfg.paper_kernel_frac).astype(np.float32), 1.0)
+    relative_luma = np.clip(l.astype(np.float32) / bg, 0.0, 1.0)
+    darkening = relative_luma ** (cfg.gamma - 1.0)
+    factor = 1.0 - mask * (1.0 - darkening)
+    return np.clip(img.astype(np.float32) * factor[..., None], 0, 255).astype(np.uint8)
+
+
+def enhance_keep_colour(img, cfg):
+    """Remove shadows and darken ink on the PAGE only; colours never change.
+
+    Each pixel is only multiplied by one number (same for B, G and R), so the
+    hue of paper and stamps stays. A paper mask keeps the desk / cardboard
+    around the page exactly as it was:
+      - shadow gain  = brightest paper level / local paper level
+      - ink darkening = (brightness / paper level) ** (gamma - 1), only below paper
+    No white balance, no colour boost, no white paper.
+    """
+    mask = paper_mask(img)
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    l = lab[..., 0]
+    # paper level is measured on paper pixels only, so the desk cannot affect it
+    l_for_bg = np.where(mask > 0.5, l, np.uint8(255)).astype(np.uint8) if mask.min() < 0.5 else l
+    bg = estimate_paper(l_for_bg, cfg.paper_kernel_frac).astype(np.float32)
+    on_paper = bg[mask > 0.5] if mask.min() < 0.5 else bg
+    ref = max(float(np.percentile(on_paper, 95)), 1.0)
+    gain = np.clip(ref / np.maximum(bg, ref / cfg.max_gain), 1.0, cfg.max_gain)
+    out = img.astype(np.float32) * gain[..., None]
+    if cfg.ink_enabled and cfg.gamma > 1.0:
+        lum = np.clip(l.astype(np.float32) * gain / ref, 0.0, 1.0)
+        out *= (lum ** (cfg.gamma - 1.0))[..., None]
+    out = np.clip(out, 0, 255).astype(np.uint8)
+    if ecfg.sharpen_amount(cfg) > 0:
+        lab2 = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
+        lab2[..., 0] = sharpen_luma(lab2[..., 0], cfg)
+        out = cv2.cvtColor(lab2, cv2.COLOR_LAB2BGR)
+    if mask.min() < 1.0:                              # desk stays as photographed
+        m3 = mask[..., None]
+        out = np.clip(out.astype(np.float32) * m3 + img.astype(np.float32) * (1.0 - m3),
+                      0, 255).astype(np.uint8)
+    return out
+
+
 def enhance_color(img, cfg=None):
     cfg = _cfg(cfg)
     if cfg.deep_enabled and deep_available():
@@ -283,6 +377,8 @@ def enhance_color(img, cfg=None):
         except Exception:
             pass                                  # fall back to the normal path
     img = _prepare(img, cfg)
+    if cfg.keep_paper_tone:
+        return enhance_keep_colour(img, cfg)
     if cfg.white_background:
         img = _white_balance(img)
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
@@ -328,6 +424,9 @@ def enhance_bw(img, cfg=None):
 
 
 def enhance(img, mode, cfg=None):
+    cfg = _cfg(cfg)
+    if mode == ORIGINAL and cfg.original_ink_enabled:
+        return darken_original_ink(img, cfg)
     if mode == ENHANCED:
         return enhance_color(img, cfg)
     if mode == BW:

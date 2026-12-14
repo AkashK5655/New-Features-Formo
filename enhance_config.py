@@ -22,8 +22,10 @@ class EnhanceConfig:
     max_gain: float = 4.0             # biggest brightening allowed in shadows
     white_background: bool = True     # neutral white paper (removes yellow tint)
     paper_white_cap: int = 240        # brightness at/above this becomes pure white
+    keep_paper_tone: bool = False     # keep original colours (no white paper / colour boost)
     # --- 2. Ink darkness (levels + gamma) -----------------------------------
     ink_enabled: bool = True
+    original_ink_enabled: bool = False  # opt-in text darkening in Original Color mode
     gamma: float = 1.3                # >1 darkens mid-greys (faint pen/pencil)
     black_pct: float = 0.5            # darkest-ink percentile
     white_pct: float = 90.0           # paper percentile
@@ -69,9 +71,18 @@ FIELDS = [
      "Anything brighter than this becomes pure white. Lower = cleaner white, "
      "but very faint text can disappear.",
      200, 254, 1, None),
+    ("keep_paper_tone", "bool", "Shadows", "Keep original colours",
+     "Removes shadows and darkens ink, but never changes colours: paper, desk "
+     "and stamps keep their own colour. White paper and Colour strength are "
+     "ignored while this is on.",
+     None, None, None, None),
 
     ("ink_enabled", "bool", "Ink darkness", "Darken ink",
      "Turns the darkness curve on or off.", None, None, None, None),
+    ("original_ink_enabled", "bool", "Ink darkness", "Darken text in Original Color",
+     "Applies the Darkness (gamma) setting to text in Original Color mode. "
+     "Off keeps that mode completely unchanged.",
+     None, None, None, None),
     ("gamma", "float", "Ink darkness", "Darkness (gamma)",
      "Higher = faint pen and pencil get darker. Lower it if small letters start "
      "to fill in.",
