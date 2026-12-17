@@ -426,6 +426,19 @@ class MainWindow(QMainWindow):
         row.addWidget(self.btn_find)
         row.addWidget(self.btn_cam)
         v.addLayout(row)
+        # Camera resolution
+        row_res = QHBoxLayout()
+        row_res.addWidget(QLabel("Camera resolution"))
+
+        self.cmb_resolution = QComboBox()
+        self.cmb_resolution.addItem("1280 × 720 (HD)", (1280, 720))
+        self.cmb_resolution.addItem("1920 × 1080 (Full HD)", (1920, 1080))
+        self.cmb_resolution.addItem("2560 × 1440 (2K)", (2560, 1440))
+        self.cmb_resolution.addItem("3840 × 2160 (4K)", (3840, 2160))
+        self.cmb_resolution.setCurrentIndex(3)
+
+        row_res.addWidget(self.cmb_resolution, 1)
+        v.addLayout(row_res)
         self.ed_url = QLineEdit(self.settings.value("url", "", str))
         self.ed_url.setPlaceholderText("Phone stream, e.g. http://192.168.0.13:4747/video")
         self.ed_url.returnPressed.connect(self.connect_url)
@@ -807,7 +820,10 @@ class MainWindow(QMainWindow):
         if idx is None or idx < 0:
             self.say("No camera selected. Press Find first, or use the phone stream.")
             return
-        self.open_source(lambda: Camera(int(idx)))
+        resolution = self.cmb_resolution.currentData()
+        width, height = resolution
+        self.open_source(lambda: Camera(int(idx), width=width, height=height))
+
 
     def connect_url(self):
         url = self.ed_url.text().strip()
