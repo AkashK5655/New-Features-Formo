@@ -1022,6 +1022,11 @@ class MainWindow(QMainWindow):
         if not self.usb_cam():
             return
         self.src.lock_exposure(on)
+        # Brightness changes the sharpness number (not the focus), so start the
+        # meter's reference again; otherwise it reads "blurry" or "sharp" wrongly.
+        self.sharp_ema = None
+        self.sharp_best = 0.0
+        self._soft = 0
         self.say("Brightness locked. Untick it if the picture looks too dark."
                  if on else "Brightness is automatic again")
 
