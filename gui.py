@@ -524,9 +524,14 @@ class MainWindow(QMainWindow):
         self.lbl_focus_note.setWordWrap(True)
         self.lbl_focus_note.setStyleSheet(f"color:{C['t_pink']}; font-size:12px;")
         v.addWidget(self.lbl_focus_note)
-        self.lbl_sharp = QLabel("Focus quality: -")
+        self.lbl_sharp = QLabel("Sharpness: -")
         self.lbl_sharp.setStyleSheet(f"font-weight:700; color:{C['text']};")
+        sharp_tip = ("Picture sharpness compared with the sharpest page seen since focus was locked. "
+            "It changes with each page (amount of writing), light and movement, even when "
+            "the focus is locked. Act only if it stays below 70% on a normal page.")
+        self.lbl_sharp.setToolTip(sharp_tip)
         self.bar_sharp = QProgressBar()
+        self.bar_sharp.setToolTip(sharp_tip)
         self.bar_sharp.setRange(0, 100)
         self.bar_sharp.setTextVisible(False)
         self.bar_sharp.setFixedHeight(10)
@@ -553,12 +558,6 @@ class MainWindow(QMainWindow):
         style_slider(self.sld_focus, C["g_focus"])
         self.sld_focus.valueChanged.connect(self.on_focus_slider)
         v.addWidget(self.sld_focus)
-        self.btn_focus = QPushButton("Focus now (auto-focus, then lock)")
-        self.btn_focus.setToolTip("Lets the camera focus by itself once (about 5 s), then holds "
-                                  "that focus. Keep a page with text still.")
-        self.btn_focus.clicked.connect(self.focus_now)
-        style_button(self.btn_focus, C["steel"])
-        v.addWidget(self.btn_focus)
         self.btn_sweep = QPushButton("Find sharpest focus (about 25 s)")
         self.btn_sweep.setToolTip("Autofocus first, then checks focus values around it and keeps the "
                                   "sharpest one. Keep the page still while it runs. USB camera only.")
@@ -688,19 +687,18 @@ class MainWindow(QMainWindow):
         usb = self.usb_cam()
         self.chk_af.setEnabled(usb)
         self.sld_focus.setEnabled(usb and not self.chk_af.isChecked())
-        self.btn_focus.setEnabled(usb)
         self.btn_sweep.setEnabled(usb and not self.focusing)
         self.btn_saved.setEnabled(usb and not self.focusing)
         self.chk_exp.setEnabled(usb)
         if self.src is None:
-            note = "Connect a source to see the focus quality."
+            note = "Connect a source to see the sharpness."
         elif self.is_stream():
             note = ("Phone stream: this app cannot change the phone's focus. Tap the page on "
                     "your phone screen to focus (or use DroidCam's focus setting), then "
                     "watch the bar below until it is full.")
         elif self.live:
-            note = ("USB camera: set the focus once (Focus now), then it stays locked. "
-                    "Watch the bar below: it only warns if the picture gets soft.")
+            note = ("USB camera: set the focus once (Find sharpest focus), then it stays locked. "
+                    "The sharpness bar below changes with each page's writing - that is normal.")
         else:
             note = "Test image folder: focus is not used."
         self.lbl_focus_note.setText(note)
@@ -731,7 +729,7 @@ class MainWindow(QMainWindow):
         self.sharp_ema = None
         self.sharp_best = 0.0
         self.bar_sharp.setValue(0)
-        self.lbl_sharp.setText("Focus quality: -")
+        self.lbl_sharp.setText("Sharpness: -")
         self._set_sharp_color(C["dis_fill"])
 
     def update_sharpness(self, pv):
@@ -746,17 +744,17 @@ class MainWindow(QMainWindow):
         if pct >= 85:
             word, color = "sharp", C["ok"]
         elif pct >= 60:
-            word, color = "ok - fine-tune the focus", C["mid"]
+            word, color = "ok", C["mid"]
         else:
-            word, color = "blurry - tap to focus", C["bad"]
+            word, color = "soft", C["bad"]
         self.bar_sharp.setValue(pct)
-        self.lbl_sharp.setText(f"Focus quality: {pct}%  ({word})")
+        self.lbl_sharp.setText(f"Sharpness: {pct}%  ({word})")
         self._set_sharp_color(color)
         if self.locked_focus is not None:
             # Warn only if it stays soft for about 2 s (a page being turned is ignored).
             self._soft = self._soft + 1 if pct < 70 else 0
             if self._soft and self._soft % 15 == 0:
-                self.say("Page looks soft - check it, then press Focus now if it stays blurry.")
+                self.say("Page looks soft - check it, then press Find sharpest focus if it stays blurry.")
 
     def hold_focus(self, pos):
         """Remember the focus value and start a new clarity reference for it."""
@@ -967,7 +965,7 @@ class MainWindow(QMainWindow):
             self.chk_auto.setChecked(False)
             self.chk_auto.blockSignals(False)
             self.auto.enabled = False
-            self.say("Set the focus first: press 'Focus now' (or 'Find sharpest focus'), "
+            self.say("Set the focus first: press 'Find sharpest focus', "
                      "then tick this box.", 8000)
             return
         self.auto.enabled = on
@@ -990,7 +988,7 @@ class MainWindow(QMainWindow):
             return
         pos = self.settings.value("locked_focus", None)
         if pos is None:
-            self.say("No saved focus yet. Press 'Focus now' once first.")
+            self.say("No saved focus yet. Press 'Find sharpest focus' once first.")
             return
         pos = int(pos)
         self.src.set_autofocus(False)
@@ -1003,7 +1001,7 @@ class MainWindow(QMainWindow):
         self.sld_focus.blockSignals(False)
         self.sld_focus.setEnabled(True)
         self.hold_focus(pos)
-        self.say(f"Saved focus {pos} applied. Check the focus bar before scanning.")
+        self.say(f"Saved focus {pos} applied. Check the sharpness bar before scanning.")
 
     def usb_cam(self):
         return self.live and not self.is_stream()
@@ -1021,14 +1019,28 @@ class MainWindow(QMainWindow):
     def toggle_exposure(self, on):
         if not self.usb_cam():
             return
-        self.src.lock_exposure(on)
+        r = None
+        if on:
+            self.say("Locking brightness... keep the page still (a few seconds)", 10000)
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            QApplication.processEvents()
+        try:
+            r = self.src.lock_exposure(on)
+        finally:
+            if on:
+                QApplication.restoreOverrideCursor()
         # Brightness changes the sharpness number (not the focus), so start the
         # meter's reference again; otherwise it reads "blurry" or "sharp" wrongly.
         self.sharp_ema = None
         self.sharp_best = 0.0
         self._soft = 0
-        self.say("Brightness locked. Untick it if the picture looks too dark."
-                 if on else "Brightness is automatic again")
+        if not on:
+            self.say("Brightness is automatic again")
+        elif r and r[1] is not None and r[2] is not None:
+            self.say(f"Brightness locked (exposure {r[0]}, brightness {r[1]:.0f} -> {r[2]:.0f}). "
+                     "Untick it if the picture looks wrong.", 10000)
+        else:
+            self.say("Brightness locked. Untick it if the picture looks wrong.")
 
     def on_focus_slider(self, value):
         if self.usb_cam() and not self.chk_af.isChecked() and not self.focusing:
@@ -1072,7 +1084,6 @@ class MainWindow(QMainWindow):
         self.focusing = True
         self.locked_focus = None
         self.btn_sweep.setEnabled(False)
-        self.btn_focus.setEnabled(False)
         self.say(message, ms)
         src = self.src
 
@@ -1089,7 +1100,6 @@ class MainWindow(QMainWindow):
     def _focus_sweep_done(self, v):
         self.focusing = False
         self.btn_sweep.setEnabled(self.usb_cam())
-        self.btn_focus.setEnabled(self.usb_cam())
         if not self.usb_cam():           # camera was closed while the routine ran
             return
         if v is None:
@@ -1100,7 +1110,7 @@ class MainWindow(QMainWindow):
             self.sld_focus.setEnabled(False)
             self.locked_focus = None
             self.say("Could not hold the focus. Autofocus stays ON. Put a page with text "
-                     "under the camera, keep it still, and press Focus now again.", 12000)
+                     "under the camera, keep it still, and press Find sharpest focus again.", 12000)
             return
         self.chk_af.blockSignals(True)
         self.chk_af.setChecked(False)
@@ -1195,7 +1205,7 @@ class MainWindow(QMainWindow):
                      + f"  ({(time.time() - t0) * 1000:.0f} ms)"
                      + self._darkness_note()
                      + ("  - no page found, saved the full photo" if no_page else "")
-                     + ("  - looks soft: press Focus now"
+                     + ("  - looks soft: press Find sharpest focus"
                         if self.live and self.bar_sharp.value() < 70 else ""))
         except Exception as e:
             QMessageBox.warning(self, "Could not save", str(e))

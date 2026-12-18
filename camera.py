@@ -246,17 +246,60 @@ class Camera:
         with self._cap_lock:
             return self.cap.get(cv2.CAP_PROP_EXPOSURE)
 
-    def lock_exposure(self, on):
-        """on=True: freeze the brightness where it is now. on=False: back to automatic."""
+    def _brightness(self, n=3):
+        """Average brightness (0-255) of a few brand-new frames, or None."""
+        frames = self._fresh_frames(n)
+        if not frames:
+            return None
+        return float(np.mean([cv2.cvtColor(f[::8, ::8], cv2.COLOR_BGR2GRAY).mean()
+                              for f in frames]))
+
+    def lock_exposure(self, on, max_steps=8):
+        """on=True: freeze the brightness where it is now. on=False: back to automatic.
+
+        While auto exposure runs, many webcams report a wrong exposure value, so
+        simply re-using it can lock a much brighter/darker picture. Instead we
+        measure the brightness first, switch to manual, and step the exposure
+        until the picture is as bright as it was. Takes about 1-5 seconds.
+        Returns (exposure, brightness_before, brightness_after) or None.
+        """
         if self.is_stream:
-            return
-        with self._cap_lock:
-            if on:
-                cur = self.cap.get(cv2.CAP_PROP_EXPOSURE)
-                self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)   # 0.25 = manual (DirectShow)
-                self.cap.set(cv2.CAP_PROP_EXPOSURE, float(cur))
-            else:
+            return None
+        if not on:
+            with self._cap_lock:
                 self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)   # 0.75 = automatic
+            return None
+        target = self._brightness()
+        with self._cap_lock:
+            exp = int(round(self.cap.get(cv2.CAP_PROP_EXPOSURE)))
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)       # 0.25 = manual (DirectShow)
+            self.cap.set(cv2.CAP_PROP_EXPOSURE, float(exp))
+        if target is None:
+            return exp, None, None
+        best_err, best_exp, best_b, prev_sign = None, exp, None, 0
+        for _ in range(max_steps):
+            time.sleep(0.35)
+            self._fresh_frames(2)                  # drop frames from the old exposure
+            b = self._brightness()
+            if b is None:
+                break
+            err = b - target
+            if best_err is None or abs(err) < best_err:
+                best_err, best_exp, best_b = abs(err), exp, b
+            if abs(err) <= max(6.0, 0.06 * target):
+                break                              # close enough
+            sign = 1 if err > 0 else -1
+            if prev_sign and sign != prev_sign:
+                break                              # passed the target: keep the closer one
+            prev_sign = sign
+            exp -= sign                            # too bright -> shorter, too dark -> longer
+            if not -13 <= exp <= 0:                # DirectShow range (log2 seconds)
+                break
+            with self._cap_lock:
+                self.cap.set(cv2.CAP_PROP_EXPOSURE, float(exp))
+        with self._cap_lock:
+            self.cap.set(cv2.CAP_PROP_EXPOSURE, float(best_exp))
+        return best_exp, target, best_b
 
     def close(self):
         self._running = False
