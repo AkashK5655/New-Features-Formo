@@ -30,7 +30,7 @@ class App:
         self.src = source
         self.session = Session(out_root)
         self.split = True
-        self.mode = proc.ENHANCED
+        self.mode = proc.ORIGINAL
         self.corners = None
         self.manual = False
         self.drag = None
@@ -209,7 +209,7 @@ class App:
             elif k == ord("s"):
                 self.split = not self.split
             elif k == ord("m"):
-                self.mode = (self.mode + 1) % 3
+                self.mode = (self.mode + 1) % len(proc.MODE_NAMES)
             elif k == ord("p"):
                 self.export()
             elif k == ord("t") and self.src.is_live:
@@ -241,7 +241,7 @@ class App:
 def run_batch(args):
     src = FolderSource(args.folder)
     session = Session(args.out)
-    mode = {"original": 0, "enhanced": 1, "bw": 2}[args.mode]
+    mode = {"original": proc.ORIGINAL, "enhanced": proc.MENTOR, "bw": proc.BW}[args.mode]
     for _ in range(len(src)):
         frame = src.read()
         corners = proc.detect_page(frame)
@@ -278,7 +278,7 @@ def main():
     ap.add_argument("--out", default="scans", help="folder to save scans in")
     ap.add_argument("--batch", action="store_true", help="no window, process --folder")
     ap.add_argument("--single", action="store_true", help="batch: do not split pages")
-    ap.add_argument("--mode", default="enhanced", choices=["original", "enhanced", "bw"],
+    ap.add_argument("--mode", default="original", choices=["original", "enhanced", "bw"],
                     help="batch: clean-up style")
     args = ap.parse_args()
 

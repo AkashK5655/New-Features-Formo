@@ -1,4 +1,4 @@
-"""Enhancement settings dialog: change every enhancement number and see the
+"""Clean-up settings dialog: change every clean-up number and see the
 result next to the original before saving.
 
 Open it from gui.py (see the 3-step patch in README_INTEGRATION.txt):
@@ -11,7 +11,7 @@ stroke thickness at full size. "Save copy as..." writes the settings to a JSON
 file that cer_test.py can compare on your real pages.
 
 "Calibrate lighting" measures a photo of a plain white sheet and sets
-Maximum shadow lift and White paper for you (see calibrate.py).
+Maximum shadow lift for you (see calibrate.py).
 """
 import copy
 import time
@@ -44,9 +44,9 @@ def _pixmap(img):
 
 
 class EnhancementSettingsDialog(QDialog):
-    def __init__(self, parent=None, sample_bgr=None, mode=proc.ENHANCED):
+    def __init__(self, parent=None, sample_bgr=None, mode=proc.ORIGINAL):
         super().__init__(parent)
-        self.setWindowTitle("Enhancement settings")
+        self.setWindowTitle("Clean-up settings")
         self._fit_to_screen()
         self.cfg = copy.deepcopy(proc.CONFIG)
         self._widgets = {}
@@ -86,19 +86,9 @@ class EnhancementSettingsDialog(QDialog):
         host = QWidget()
         col = QVBoxLayout(host)
 
-        top = QHBoxLayout()
-        top.addWidget(QLabel("Preset"))
-        self.cmb_preset = QComboBox()
-        self.cmb_preset.addItems(list(ecfg.PRESETS))
-        self.cmb_preset.setCurrentIndex(-1)
-        self.cmb_preset.setPlaceholderText("choose...")
-        self.cmb_preset.activated.connect(self._on_preset)
-        top.addWidget(self.cmb_preset, 1)
-        col.addLayout(top)
-
         b_cal = QPushButton("Calibrate lighting (blank page)...")
         b_cal.setToolTip("Choose a photo of one plain white sheet filling the "
-                         "frame. Sets Maximum shadow lift and White paper.")
+                         "frame. Sets Maximum shadow lift.")
         b_cal.clicked.connect(self._calibrate)
         col.addWidget(b_cal)
 
@@ -115,11 +105,6 @@ class EnhancementSettingsDialog(QDialog):
             groups[group].addRow(lab, w)
             self._widgets[key] = (kind, w)
 
-        if not proc.deep_available():
-            kind, w = self._widgets["deep_enabled"]
-            w.setEnabled(False)
-            w.setToolTip("rapid-undistorted is not installed. Install it in a "
-                         "separate environment to try this.")
         col.addStretch(1)
 
         scroll = QScrollArea()
@@ -157,7 +142,7 @@ class EnhancementSettingsDialog(QDialog):
         bar.addWidget(self.btn_load)
         bar.addWidget(QLabel("Preview mode"))
         self.cmb_mode = QComboBox()
-        self.cmb_mode.addItems(["Original Color", "Enhanced Document", "Clean B&W"])
+        self.cmb_mode.addItems(proc.MODE_NAMES)
         self.cmb_mode.setCurrentIndex(mode)
         self.cmb_mode.currentIndexChanged.connect(self._schedule)
         bar.addWidget(self.cmb_mode)
@@ -238,21 +223,14 @@ class EnhancementSettingsDialog(QDialog):
     def _schedule(self, *_):
         self._timer.start()
 
-    def _on_preset(self, index):
-        name = self.cmb_preset.itemText(index)
-        self.cfg = ecfg.preset(name)
-        self._set_controls(self.cfg)
-        self._schedule()
-
     def _reset(self):
         self.cfg = ecfg.EnhanceConfig()
         self._set_controls(self.cfg)
-        self.cmb_preset.setCurrentIndex(-1)
         self._schedule()
 
     # -------------------------------------------------------- calibration --
     def _calibrate(self):
-        """Measure a photo of a plain white sheet and set shadow lift / white paper."""
+        """Measure a photo of a plain white sheet and set shadow lift."""
         path, _ = QFileDialog.getOpenFileName(
             self, "Choose a photo of a plain white page", "",
             "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff)")
@@ -272,10 +250,8 @@ class EnhancementSettingsDialog(QDialog):
             setattr(self.cfg, k, v)
         ecfg.clamp(self.cfg)
         self._set_controls(self.cfg)
-        self.cmb_preset.setCurrentIndex(-1)
         self._schedule()
-        msg = (f"Calibrated: shadow lift {self.cfg.max_gain:.2f}, "
-               f"white paper {'on' if self.cfg.white_background else 'off'} "
+        msg = (f"Calibrated: shadow lift {self.cfg.max_gain:.2f} "
                f"(unevenness {m['unevenness'] * 100:.0f}%, "
                f"tint {m['tint'] * 100:.0f}%).")
         if warnings:
@@ -308,7 +284,7 @@ class EnhancementSettingsDialog(QDialog):
         if self._sample is None:
             return
         cfg = ecfg.clamp(copy.deepcopy(self.cfg))
-        mode = (proc.ORIGINAL, proc.ENHANCED, proc.BW)[self.cmb_mode.currentIndex()]
+        mode = self.cmb_mode.currentIndex()
         t0 = time.time()
         try:
             after = proc.enhance(self._sample, mode, cfg)
@@ -323,8 +299,7 @@ class EnhancementSettingsDialog(QDialog):
         self.lbl_status.setText(
             f"Preview of {self._sample.shape[1]}x{self._sample.shape[0]} px "
             f"took {(time.time() - t0) * 1000:.0f} ms. "
-            "Real pages are larger, so sharpen detail size and B&W window "
-            "scale automatically.")
+            "Real pages are larger, so the B&W window scales automatically.")
 
     @staticmethod
     def _crop(img):
@@ -355,7 +330,7 @@ class EnhancementSettingsDialog(QDialog):
             return
         proc.set_config(copy.deepcopy(self.cfg))   # applies to the next capture
         self.accept()
-        print(f"Enhancement settings saved: {path}")
+        print(f"Clean-up settings saved: {path}")
 
     def _save_copy(self):
         self._read_controls()

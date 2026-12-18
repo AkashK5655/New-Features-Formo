@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
@@ -107,6 +108,131 @@ class Camera:
         with self._cap_lock:
             return self.cap.get(cv2.CAP_PROP_FOCUS)
 
+    def lock_focus(self, value=None):
+        """Switch autofocus off and hold one focus value (default: the current one).
+
+        Returns the value the camera reports afterwards, or None for a stream.
+        Compare it with `value` to see whether the driver really accepted it.
+        """
+        if self.is_stream:
+            return None
+        if value is None:
+            value = self.get_focus()
+        self.set_autofocus(False)
+        self.set_focus(value)
+        time.sleep(0.2)
+        return self.get_focus()
+
+    # ---- focus search (run it in a background thread: it takes ~10 s) -----
+    @staticmethod
+    def _sharp(frame):
+        """Clarity of the middle of a frame (variance of the Laplacian)."""
+        h, w = frame.shape[:2]
+        g = cv2.cvtColor(frame[h // 4: 3 * h // 4, w // 4: 3 * w // 4], cv2.COLOR_BGR2GRAY)
+        if g.shape[1] > 960:                       # smaller picture = faster sweep
+            g = cv2.resize(g, (960, max(1, int(g.shape[0] * 960 / g.shape[1]))),
+                           interpolation=cv2.INTER_AREA)
+        return float(cv2.Laplacian(g, cv2.CV_32F).var())
+
+    def _fresh_frames(self, n, timeout=1.5):
+        """Collect n brand-new frames from the camera thread."""
+        out, last, end = [], self.read(), time.time() + timeout
+        while len(out) < n and time.time() < end:
+            f = self.read()
+            if f is not None and f is not last:
+                out.append(f)
+                last = f
+            else:
+                time.sleep(0.01)
+        return out
+
+    def _sharp_at(self, value, settle=0.35, n=3):
+        """Move the lens to `value`, wait until it settles, return the average clarity."""
+        self.set_focus(value)
+        time.sleep(settle)
+        self._fresh_frames(2)                      # drop frames that still show the old focus
+        frames = self._fresh_frames(n)
+        if not frames:
+            return None
+        return float(np.mean([self._sharp(f) for f in frames]))
+
+    def autofocus_once(self, timeout=8.0):
+        """Let the camera focus by itself, wait until the picture is steady, then hold it.
+
+        The camera's own autofocus knows the right focus value for this distance (on the
+        EMEET C950 it can be well above 255), so we do NOT guess a value: we switch
+        autofocus off and keep the lens where it is. If the picture gets blurry after
+        that, the value is written back once. If it still is not sharp, autofocus is
+        switched back on, so the picture is never left blurry.
+
+        Returns (focus_value, sharpness_with_autofocus, sharpness_after_lock) or None.
+        """
+        if self.is_stream:
+            return None
+        self.set_autofocus(True)
+        time.sleep(0.8)
+        last, stable, end = None, 0, time.time() + timeout
+        while time.time() < end:
+            fr = self._fresh_frames(2, timeout=1.0)
+            if not fr:
+                continue
+            s = self._sharp(fr[-1])
+            if last is not None and abs(s - last) <= 0.04 * max(last, 1e-6):
+                stable += 1
+            else:
+                stable = 0
+            last = s
+            if stable >= 4:                       # clarity has stopped changing
+                break
+            time.sleep(0.15)
+        s_af = last
+        if s_af is None:
+            return None
+        value = self.get_focus()
+        self.set_autofocus(False)
+        time.sleep(0.5)
+
+        def clarity():
+            fr = self._fresh_frames(3)
+            return float(np.mean([self._sharp(f) for f in fr])) if fr else None
+
+        s_after = clarity()
+        if s_after is None or s_after < 0.7 * s_af:     # the lens moved when autofocus went off
+            self.set_focus(value)
+            time.sleep(0.6)
+            s_after = clarity()
+            if s_after is None or s_after < 0.7 * s_af:
+                self.set_autofocus(True)                # could not hold it: stay in autofocus
+                return None
+        return float(value), s_af, s_after
+
+    def find_best_focus(self, span=90, step=10):
+        """Autofocus once, then check values around it and keep the sharpest.
+
+        The search is centred on the value the camera itself found, so it works whatever
+        the camera's focus scale is. If no value we set is as sharp as the camera's own
+        autofocus (the driver does not accept it), the autofocus result is used instead.
+        Returns the focus value, or None if the focus could not be held.
+        """
+        if self.is_stream:
+            return None
+        r = self.autofocus_once()
+        if r is None:
+            return None
+        v0, s_af = int(round(r[0])), r[2]
+        scores = {}
+        for v in range(max(0, v0 - span), v0 + span + 1, step):
+            s = self._sharp_at(v)
+            if s is not None:
+                scores[v] = s
+        if scores:
+            best = max(scores, key=scores.get)
+            if scores[best] >= 0.97 * s_af:
+                self.set_focus(best)
+                return int(best)
+        r2 = self.autofocus_once()                    # sweep could not match autofocus
+        return None if r2 is None else int(round(r2[0]))
+
     def set_exposure(self, value):
         if self.is_stream:
             return
@@ -168,6 +294,9 @@ class FolderSource:
     def set_autofocus(self, on): pass
     def set_focus(self, value): pass
     def get_focus(self): return 0
+    def lock_focus(self, value=None): return None
+    def autofocus_once(self, *a, **k): return None
+    def find_best_focus(self, *a, **k): return None
     def set_exposure(self, value): pass
     def lock_exposure(self, on): pass
     def get_exposure(self): return 0

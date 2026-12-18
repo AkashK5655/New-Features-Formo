@@ -1,0 +1,30 @@
+Camera 1 @ 1920x1080
+
+[1] Autofocus ON, waiting 4 s for the camera to focus by itself...
+    reports autofocus=1.0  focus=398.0  sharpness=3794
+
+[2] Autofocus switched OFF, focus value not changed:
+    reports autofocus=2.0  focus=398.0  sharpness=3783
+
+[3] Manual sweep (requested -> what the camera reports -> sharpness):
+    set   0 -> reports    0.0 -> sharpness        3
+    set  15 -> reports   15.0 -> sharpness        3
+    set  30 -> reports   30.0 -> sharpness        3
+    set  45 -> reports   45.0 -> sharpness        3
+    set  60 -> reports   60.0 -> sharpness        3
+    set  75 -> reports   75.0 -> sharpness        3
+    set  90 -> reports   90.0 -> sharpness        3
+    set 105 -> reports  105.0 -> sharpness        3
+    set 120 -> reports  120.0 -> sharpness        3
+    set 135 -> reports  135.0 -> sharpness        3
+    set 150 -> reports  150.0 -> sharpness        3
+    set 165 -> reports  165.0 -> sharpness        3
+    set 180 -> reports  180.0 -> sharpness        3
+    set 195 -> reports  195.0 -> sharpness        3
+    set 210 -> reports  210.0 -> sharpness        3
+    set 225 -> reports  225.0 -> sharpness        3
+    set 240 -> reports  240.0 -> sharpness        4
+    set 255 -> reports  255.0 -> sharpness        4
+    set 255 -> reports  255.0 -> sharpness        4
+
+    sharpest manual value: 255 (sharpness 4); best/worst ratio 1.57; autofocus sharpness was 3794

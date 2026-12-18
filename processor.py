@@ -4,19 +4,12 @@ Corners are stored as numbers between 0 and 1 (not pixels), in this order:
 top-left, top-right, bottom-right, bottom-left. This way the same corners work
 for the small preview and for the big 4K photo.
 
-Enhancement (OCR-safe). Every step is a smooth division, a tone curve that
-treats each pixel alone, or a bounded unsharp mask, so letter shapes are not
-moved or reshaped:
-  1. denoise / optional enlarge     (settings: denoise, upscale_max)
-  2. white balance                  (settings: white_background)
-  3. shadow flattening on L only    (settings: paper_kernel_frac, max_gain)
-  4. ink darkening: levels + gamma  (settings: gamma, black/white point)
-  5. sharpen brightness only        (settings: sharpen, sigma, threshold)
-  5b. keep original colours         (settings: keep_paper_tone: shadows and
-                                     ink only, colours never change)
-  5c. original-mode text darkening  (opt-in: original_ink_enabled)
-  6. colour boost, neutral paper    (settings: chroma_boost, white_background)
-  B&W mode: flatten, then local Wolf/Sauvola threshold (pure OpenCV/NumPy).
+Modes:
+  Original Color  the page as photographed (optional text darkening:
+                  original_ink_enabled + gamma)
+  Enhanced Document  unsharp masking (mentor_enhance.py)
+  Clean B&W       flatten shadows, then local Wolf/Sauvola threshold
+                  (pure OpenCV/NumPy)
 
 All numbers come from enhance_config.EnhanceConfig. The Settings dialog calls
 set_config() so changes apply to the next capture without a restart.
@@ -25,9 +18,10 @@ import cv2
 import numpy as np
 
 import enhance_config as ecfg
+import mentor_enhance
 
 MODE_NAMES = ["Original Color", "Enhanced Document", "Clean B&W"]
-ORIGINAL, ENHANCED, BW = 0, 1, 2
+ORIGINAL, MENTOR, BW = 0, 1, 2
 
 CONFIG = ecfg.load()
 
@@ -144,14 +138,7 @@ def _prepare(img, cfg):
     return img
 
 
-def _white_balance(img):
-    sample = img[::8, ::8].reshape(-1, 3).astype(np.float32)
-    white = np.percentile(sample, 97, axis=0)
-    gain = np.clip(238.0 / np.maximum(white, 1.0), 0.8, 2.2)
-    return np.clip(img.astype(np.float32) * gain, 0, 255).astype(np.uint8)
-
-
-# -------------------------------------------------- 1. shadow flattening -----
+# ---------------------------------------------------- shadow flattening -----
 
 def estimate_paper(ch, frac, work_long_edge=900):
     """Blank-paper brightness of one uint8 channel.
@@ -183,100 +170,7 @@ def flatten_luma(ch, cfg):
     return np.clip(np.rint(ch.astype(np.float32) * (255.0 / bg)), 0, 255).astype(np.uint8)
 
 
-# ------------------------------------------------ 2. ink darkening (levels) --
-
-def levels_curve(l, cfg):
-    """Black point, white point, gamma, applied to every pixel alone.
-
-    One increasing curve, so stroke shapes cannot change (unlike erosion).
-    """
-    sample = l[::2, ::2]
-    black = min(float(np.percentile(sample, cfg.black_pct)), float(cfg.max_black))
-    white = min(float(np.percentile(sample, cfg.white_pct)), float(cfg.paper_white_cap))
-    if white - black < 60:               # blank / flat page: leave alone
-        return l
-    x = np.arange(256, dtype=np.float32)
-    t = np.clip((x - black) / (white - black), 0.0, 1.0)
-    lut = np.round(255.0 * t ** cfg.gamma).astype(np.uint8)
-    return cv2.LUT(l, lut)
-
-
-# ----------------------------------------------------------- 3. sharpen -----
-
-def sharpen_luma(l, cfg):
-    """Unsharp mask on brightness only, ignoring tiny differences."""
-    amount = ecfg.sharpen_amount(cfg)
-    if amount <= 0:
-        return l
-    sigma = cfg.sharpen_sigma if cfg.sharpen_sigma > 0 else max(0.6, max(l.shape) / 3000.0)
-    lf = l.astype(np.float32)
-    detail = lf - cv2.GaussianBlur(lf, (0, 0), sigma)
-    out = np.where(np.abs(detail) >= cfg.sharpen_threshold, lf + amount * detail, lf)
-    return np.clip(out, 0, 255).astype(np.uint8)
-
-
-# ------------------------------------------------------------ 4. colour -----
-
-def _boost_chroma(a, b, factor):
-    """Stronger colours. Neutral (grey / white paper) stays neutral."""
-    if factor == 1.0:
-        return a, b
-    a = np.clip((a.astype(np.float32) - 128.0) * factor + 128.0, 0, 255).astype(np.uint8)
-    b = np.clip((b.astype(np.float32) - 128.0) * factor + 128.0, 0, 255).astype(np.uint8)
-    return a, b
-
-
-def _neutralize_paper(l, a, b):
-    """Remove the tint from PAPER only (bright and nearly colourless pixels)."""
-    chroma = np.hypot(a.astype(np.float32) - 128.0, b.astype(np.float32) - 128.0)
-    w = np.clip((l.astype(np.float32) - 175.0) / 30.0, 0.0, 1.0) \
-        * np.clip(1.0 - chroma / 22.0, 0.0, 1.0)
-    wn = w * 0.9
-    a2 = ((a.astype(np.float32) - 128.0) * (1.0 - wn) + 128.0).astype(np.uint8)
-    b2 = ((b.astype(np.float32) - 128.0) * (1.0 - wn) + 128.0).astype(np.uint8)
-    return a2, b2
-
-
-# ------------------------------------------------------------ deep (opt-in) --
-
-_DEEP_ENGINE = None
-
-
-def deep_available():
-    try:
-        import rapid_undistorted  # noqa: F401
-        return True
-    except Exception:
-        return False
-
-
-def deep_clean(img):
-    """Optional GCDRNet-based unshadow via rapid-undistorted. Not tested here.
-
-    The library reads from disk, so the page goes through a temporary PNG.
-    Install it in a separate virtual environment first and check that it does
-    not replace your OpenCV build.
-    """
-    global _DEEP_ENGINE
-    import os
-    import tempfile
-    from rapid_undistorted.inference import InferenceEngine
-    if _DEEP_ENGINE is None:
-        _DEEP_ENGINE = InferenceEngine()
-    fd, path = tempfile.mkstemp(suffix=".png")
-    os.close(fd)
-    try:
-        cv2.imwrite(path, img)
-        out, _ = _DEEP_ENGINE(path, ["unshadow"])
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    return out
-
-
-# ------------------------------------------------------------ enhancers -----
+# ---------------------------------------------- original-colour darkening ----
 
 def paper_mask(img):
     """Soft 0..1 mask: 1 on the paper, 0 on a coloured desk / cardboard.
@@ -320,7 +214,7 @@ def paper_mask(img):
 
 def darken_original_ink(img, cfg):
     """Darken page content relative to local paper while preserving its colours."""
-    if not cfg.ink_enabled or cfg.gamma <= 1.0:
+    if cfg.gamma <= 1.0:
         return img
 
     mask = paper_mask(img)
@@ -332,65 +226,6 @@ def darken_original_ink(img, cfg):
     darkening = relative_luma ** (cfg.gamma - 1.0)
     factor = 1.0 - mask * (1.0 - darkening)
     return np.clip(img.astype(np.float32) * factor[..., None], 0, 255).astype(np.uint8)
-
-
-def enhance_keep_colour(img, cfg):
-    """Remove shadows and darken ink on the PAGE only; colours never change.
-
-    Each pixel is only multiplied by one number (same for B, G and R), so the
-    hue of paper and stamps stays. A paper mask keeps the desk / cardboard
-    around the page exactly as it was:
-      - shadow gain  = brightest paper level / local paper level
-      - ink darkening = (brightness / paper level) ** (gamma - 1), only below paper
-    No white balance, no colour boost, no white paper.
-    """
-    mask = paper_mask(img)
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-    l = lab[..., 0]
-    # paper level is measured on paper pixels only, so the desk cannot affect it
-    l_for_bg = np.where(mask > 0.5, l, np.uint8(255)).astype(np.uint8) if mask.min() < 0.5 else l
-    bg = estimate_paper(l_for_bg, cfg.paper_kernel_frac).astype(np.float32)
-    on_paper = bg[mask > 0.5] if mask.min() < 0.5 else bg
-    ref = max(float(np.percentile(on_paper, 95)), 1.0)
-    gain = np.clip(ref / np.maximum(bg, ref / cfg.max_gain), 1.0, cfg.max_gain)
-    out = img.astype(np.float32) * gain[..., None]
-    if cfg.ink_enabled and cfg.gamma > 1.0:
-        lum = np.clip(l.astype(np.float32) * gain / ref, 0.0, 1.0)
-        out *= (lum ** (cfg.gamma - 1.0))[..., None]
-    out = np.clip(out, 0, 255).astype(np.uint8)
-    if ecfg.sharpen_amount(cfg) > 0:
-        lab2 = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
-        lab2[..., 0] = sharpen_luma(lab2[..., 0], cfg)
-        out = cv2.cvtColor(lab2, cv2.COLOR_LAB2BGR)
-    if mask.min() < 1.0:                              # desk stays as photographed
-        m3 = mask[..., None]
-        out = np.clip(out.astype(np.float32) * m3 + img.astype(np.float32) * (1.0 - m3),
-                      0, 255).astype(np.uint8)
-    return out
-
-
-def enhance_color(img, cfg=None):
-    cfg = _cfg(cfg)
-    if cfg.deep_enabled and deep_available():
-        try:
-            return deep_clean(img)
-        except Exception:
-            pass                                  # fall back to the normal path
-    img = _prepare(img, cfg)
-    if cfg.keep_paper_tone:
-        return enhance_keep_colour(img, cfg)
-    if cfg.white_background:
-        img = _white_balance(img)
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-    l, a, b = cv2.split(lab)
-    l = flatten_luma(l, cfg)
-    if cfg.ink_enabled:
-        l = levels_curve(l, cfg)
-    l = sharpen_luma(l, cfg)
-    a, b = _boost_chroma(a, b, cfg.chroma_boost)
-    if cfg.white_background:
-        a, b = _neutralize_paper(l, a, b)
-    return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
 
 
 def binarize(gray, cfg=None):
@@ -427,10 +262,10 @@ def enhance(img, mode, cfg=None):
     cfg = _cfg(cfg)
     if mode == ORIGINAL and cfg.original_ink_enabled:
         return darken_original_ink(img, cfg)
-    if mode == ENHANCED:
-        return enhance_color(img, cfg)
     if mode == BW:
         return enhance_bw(img, cfg)
+    if mode == MENTOR:
+        return mentor_enhance.mentor_clean(img, cfg)
     return img
 
 

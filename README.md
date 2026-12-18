@@ -65,9 +65,9 @@ Sliders: **Split offset** moves the cut line left or right of the center.
    (perspective transform) on the full-size photo.
 4. **Split:** the flat image is cut in the middle into `Page_001_L.jpg` and
    `Page_001_R.jpg`. The cut line can be moved with the slider.
-5. **Clean:** three modes are available. Original (no change), Enhanced Color
-   (white balance + CLAHE contrast on the brightness channel only, so stamps and
-   ink keep their color), and Clean B&W (shadow removal + adaptive threshold).
+5. **Clean:** three modes are available. Original Color (no change, optional
+   text darkening), Enhanced Document (unsharp-mask sharpening, optional darkening),
+   and Clean B&W (shadow removal + adaptive threshold).
 6. **Save and export:** pages are saved as JPEG (quality 95) in
    `scans/session_YYYYMMDD_HHMM/`. The PDF is built with img2pdf, which puts the
    JPEGs in the PDF without re-compressing them.

@@ -1,4 +1,4 @@
-"""Does the enhancement really help OCR? Measure it (character error rate).
+"""Does the clean-up really help OCR? Measure it (character error rate).
 
 Setup (once):
   1. Pick 5-10 representative PAGE photos (any mix of clean, shadowed, faint).
@@ -15,9 +15,8 @@ Variants compared on every page:
   original      the image untouched
   enh:<name>    Enhanced Document with each settings file (default settings if none)
   bw:<name>     Clean B&W with each settings file
-  enh+sauvola   Enhanced image, but Tesseract uses its own Sauvola threshold
 
-Lower CER is better. Keep an enhancement step only if it lowers CER.
+Lower CER is better. Keep a clean-up step only if it lowers CER.
 Handwriting scores badly with any engine, so judge it mostly by eye.
 """
 import argparse
@@ -104,10 +103,8 @@ def main():
             score("original", img)
             if not a.skip_enhance:
                 for name, cfg in cfgs:
-                    enh = proc.enhance_color(img, cfg)
-                    score(f"enh:{name}", enh)
+                    score(f"enh:{name}", proc.enhance(img, proc.MENTOR, cfg))
                     score(f"bw:{name}", proc.enhance_bw(img, cfg))
-                score("enh+sauvola", proc.enhance_color(img, cfgs[0][1]), method=2)
             print(f"{p.name:30s} " + "  ".join(f"{k}={v:.3f}" for k, v in row.items()))
 
     print("\nMean CER (lower is better):")

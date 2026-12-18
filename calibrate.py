@@ -2,7 +2,7 @@
 
 Photograph one plain white sheet filling the frame, then call
 calibrate_from_image(img). It measures uneven light and colour tint and
-returns suggested enhancement settings plus warnings.
+returns suggested clean-up settings plus warnings.
 """
 import cv2
 import numpy as np
@@ -46,7 +46,6 @@ def suggest(m):
     """Map measurements to config changes and warnings."""
     changes, warnings = {}, []
     changes["max_gain"] = float(np.clip(round(m["gain_needed"] * 1.2 * 4) / 4, 1.5, 6.0))
-    changes["white_background"] = bool(m["tint"] > 0.05)   # visible tint (>5%)
     if m["brightness"] < 120:
         warnings.append("Light too dim: add light, or the photo will be noisy.")
     if m["clipped_fraction"] > 0.02:
