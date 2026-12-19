@@ -37,6 +37,7 @@ from autocapture import AutoCapture
 from camera import Camera, FolderSource, list_cameras
 from pdf_exporter import export_pdf
 from session import Session
+import frame_merge                                          # optional frame averaging
 from settings_dialog import EnhancementSettingsDialog   # enhancement settings window
 
 APP_NAME = "FORMO Scanner"
@@ -497,6 +498,15 @@ class MainWindow(QMainWindow):
         self.chk_manual.toggled.connect(self.toggle_manual)
         style_check(self.chk_manual, C["g_scan"])
         v.addWidget(self.chk_manual)
+        # Optional frame averaging (off by default; remembered between launches)
+        self.chk_avg = QCheckBox("Combine several frames (cleaner picture)")
+        self.chk_avg.setToolTip("Averages several frames of the still page to reduce camera "
+                                "noise. Frames where the page moved are skipped. Off = save the "
+                                "single sharpest frame.")
+        self.chk_avg.setChecked(self.settings.value("avg_frames", False, bool))
+        self.chk_avg.toggled.connect(lambda on: self.settings.setValue("avg_frames", on))
+        style_check(self.chk_avg, C["g_scan"])
+        v.addWidget(self.chk_avg)
         panel.addWidget(g_scan)
 
         # Auto-capture
@@ -1177,8 +1187,15 @@ class MainWindow(QMainWindow):
             return
         t0 = time.time()
         frame = None
+        n_avg = 1                      # how many frames were combined (1 = a single frame)
         if self.live:
-            frame = proc.pick_sharpest(list(self.recent) + self.grab_burst())
+            if self.chk_avg.isChecked():
+                # Several frames of the still page, averaged. Frames where the page moved
+                # are skipped; if fewer than 2 are usable, the sharpest single frame is kept.
+                frames = list(self.recent) + self.grab_burst(seconds=0.6, max_frames=12)
+                frame, n_avg = frame_merge.merge_frames(frames)
+            else:
+                frame = proc.pick_sharpest(list(self.recent) + self.grab_burst())
         if frame is None:
             frame = self.src.read()
         if frame is None:
@@ -1204,6 +1221,7 @@ class MainWindow(QMainWindow):
             self.say(("Auto-saved " if auto else "Saved ") + names
                      + f"  ({(time.time() - t0) * 1000:.0f} ms)"
                      + self._darkness_note()
+                     + (f"  [{n_avg} frames combined]" if n_avg > 1 else "")
                      + ("  - no page found, saved the full photo" if no_page else "")
                      + ("  - looks soft: press Find sharpest focus"
                         if self.live and self.bar_sharp.value() < 70 else ""))
