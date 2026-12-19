@@ -9,8 +9,8 @@ Modes:
                   original_ink_enabled + gamma)
   Enhanced Document  optional background flattening (flatten_enabled +
                   flatten_level), then unsharp masking (mentor_enhance.py)
-  Clean B&W       flatten shadows, then local Wolf/Sauvola threshold
-                  (pure OpenCV/NumPy)
+  Clean B&W       flatten shadows, then a local threshold (local darkest/brightest
+                  level, or Sauvola), then dust removal (pure OpenCV/NumPy)
 
 All numbers come from enhance_config.EnhanceConfig. The Settings dialog calls
 set_config() so changes apply to the next capture without a restart.
@@ -258,27 +258,75 @@ def darken_original_ink(img, cfg):
     return np.clip(img.astype(np.float32) * factor[..., None], 0, 255).astype(np.uint8)
 
 
-def binarize(gray, cfg=None):
-    """Local threshold (Wolf or Sauvola) on a flattened grey image. 0 / 255.
+def _odd(n):
+    return int(n) | 1
 
-    Window = bw_window_scale x DPI. A window smaller than a stroke makes thick
-    letters hollow, so it grows with the image instead of being fixed.
+
+BW_WINDOW_IN = 0.14      # window for the local darkest / brightest level, in inches
+BW_MIN_CONTRAST = 40     # grey levels: less ink-to-paper contrast than this is blank paper / shadow
+BW_SPECK_IN2 = 0.00007   # black dots smaller than this (x dpi squared, at least 2 px) are dust
+
+
+def remove_specks(out, dpi):
+    """Turn tiny isolated black dots (dust, noise) white. A full stop is far bigger than this."""
+    min_area = max(2, int(BW_SPECK_IN2 * dpi * dpi))
+    n, lab, st, _ = cv2.connectedComponentsWithStats((out == 0).astype(np.uint8), connectivity=8)
+    ids = np.nonzero(st[:, 4] < min_area)[0]
+    ids = ids[ids != 0]
+    if ids.size:
+        out[np.isin(lab, ids)] = 255
+    return out
+
+
+def _binarize_local(gray, cfg):
+    """"WOLF" mode: threshold between the LOCAL darkest and brightest level.
+
+    Every spot is compared with the ink and paper right around it, not with the darkest
+    pixel of the whole page. So soft text next to a big black headline, a stamp or a dark
+    border is not lost, and blank paper or a shadow (no ink-to-paper contrast) stays white.
+    "Sensitivity (k)": a higher k puts the threshold closer to the ink (thinner letters).
     """
-    cfg = _cfg(cfg)
+    dpi = max(gray.shape) / cfg.page_long_edge_in
+    win = _odd(max(9, BW_WINDOW_IN * dpi))
+    h, w = gray.shape
+    s = 4 if max(h, w) > 1600 else 1                  # measure on a smaller copy (faster)
+    small = cv2.resize(gray, (max(1, w // s), max(1, h // s)), interpolation=cv2.INTER_AREA) \
+        if s > 1 else gray
+    kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd(max(3, win // s)),) * 2)
+    lo = cv2.erode(small, kern).astype(np.float32)    # local darkest level (ink)
+    hi = cv2.dilate(small, kern).astype(np.float32)   # local brightest level (paper)
+    sig = max(1.0, win / s / 3.0)
+    lo = cv2.GaussianBlur(lo, (0, 0), sig)
+    hi = cv2.GaussianBlur(hi, (0, 0), sig)
+    if s > 1:
+        lo = cv2.resize(lo, (w, h), interpolation=cv2.INTER_LINEAR)
+        hi = cv2.resize(hi, (w, h), interpolation=cv2.INTER_LINEAR)
+    frac = float(np.clip(0.85 - cfg.bw_k, 0.25, 0.45))  # k = 0.5 -> 35%; capped at 45% so a low k cannot make blobs
+    ink = (gray.astype(np.float32) < lo + frac * (hi - lo)) & ((hi - lo) > BW_MIN_CONTRAST)
+    return np.where(ink, 0, 255).astype(np.uint8)
+
+
+def _binarize_sauvola(gray, cfg):
+    """Sauvola local threshold (unchanged). Window = bw_window_scale x DPI."""
     dpi = max(gray.shape) / cfg.page_long_edge_in
     win = max(15, int(cfg.bw_window_scale * dpi)) | 1
     g = gray.astype(np.float64)
     m = cv2.boxFilter(g, -1, (win, win), borderType=cv2.BORDER_REPLICATE)
     m2 = cv2.boxFilter(g * g, -1, (win, win), borderType=cv2.BORDER_REPLICATE)
     s = np.sqrt(np.maximum(m2 - m * m, 0.0))
-    k = cfg.bw_k
-    if cfg.bw_algorithm == "SAUVOLA":
-        t = m * (1.0 + k * (s / 128.0 - 1.0))
-    else:  # WOLF
-        lo = float(g.min())
-        r = max(float(s.max()), 1e-6)
-        t = (1.0 - k) * m + k * lo + k * (s / r) * (m - lo)
+    t = m * (1.0 + cfg.bw_k * (s / 128.0 - 1.0))
     return np.where(g > t, 255, 0).astype(np.uint8)
+
+
+def binarize(gray, cfg=None):
+    """Grey page -> pure black / white (0 / 255), then dust removal.
+
+    "WOLF" (default) uses the local-darkest/brightest method above; "SAUVOLA" is the
+    classic Sauvola window threshold.
+    """
+    cfg = _cfg(cfg)
+    out = _binarize_sauvola(gray, cfg) if cfg.bw_algorithm == "SAUVOLA" else _binarize_local(gray, cfg)
+    return remove_specks(out, max(gray.shape) / cfg.page_long_edge_in)
 
 
 def enhance_bw(img, cfg=None):
