@@ -34,6 +34,9 @@ class EnhanceConfig:
     page_long_edge_in: float = 11.69  # A4 long edge, used to estimate DPI
     # --- 5. Enhanced Document mode (1.0 = off, mentor's pure sharpening) ---
     mentor_gamma: float = 1.0
+    # --- 6. Background flattening (Enhanced Document mode only, opt-in) -----
+    flatten_enabled: bool = False     # off = page light is left as photographed
+    flatten_level: float = 1.0        # 0.0 = no change ... 1.0 = full flattening
 
 
 # key: (kind, group, label, tip, min, max, step, decimals/choices)
@@ -61,6 +64,16 @@ FIELDS = [
      "Enhanced Document mode ONLY. 1.0 = off (mentor's pure sharpening). "
      "Try 1.2 to 1.4 for faint writing. Lower it if small letters fill in.",
      1.0, 2.0, 0.05, 2),
+    ("flatten_enabled", "bool", "Enhanced Document", "Flatten background (even out light)",
+     "Enhanced Document mode ONLY. Evens out shadows, a dark book gutter and "
+     "one side being brighter. Changes only brightness, never the letters. "
+     "Off = the light is left as photographed.",
+     None, None, None, None),
+    ("flatten_level", "float", "Enhanced Document", "Flatten level",
+     "Only used when Flatten background is ticked. 0.0 = no change, 1.0 = full "
+     "flattening. Lower it (for example 0.5) if a seal, a stamp or faint ink "
+     "looks washed out.",
+     0.0, 1.0, 0.05, 2),
 
     ("denoise", "bool", "Size and noise", "Remove camera noise",
      "Light noise clean-up on small images (Clean B&W).", None, None, None, None),

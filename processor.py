@@ -7,7 +7,8 @@ for the small preview and for the big 4K photo.
 Modes:
   Original Color  the page as photographed (optional text darkening:
                   original_ink_enabled + gamma)
-  Enhanced Document  unsharp masking (mentor_enhance.py)
+  Enhanced Document  optional background flattening (flatten_enabled +
+                  flatten_level), then unsharp masking (mentor_enhance.py)
   Clean B&W       flatten shadows, then local Wolf/Sauvola threshold
                   (pure OpenCV/NumPy)
 
@@ -170,6 +171,35 @@ def flatten_luma(ch, cfg):
     return np.clip(np.rint(ch.astype(np.float32) * (255.0 / bg)), 0, 255).astype(np.uint8)
 
 
+FLATTEN_MAX_SCALE = 2.5   # background flattening never brightens a spot more than this
+
+
+def flatten_background(img, level=1.0):
+    """Even out uneven light (shadows, dark book gutter, one side brighter).
+
+    Changes only brightness: every pixel is multiplied by a smooth factor, so
+    letters keep their shape and position. It never moves or redraws anything.
+    level 0.0 = no change, 1.0 = full flattening, in between = a blend of the
+    original and the flattened page.
+    """
+    level = float(max(0.0, min(1.0, level)))
+    if level <= 0.0:
+        return img
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    h, w = gray.shape
+    small = cv2.resize(gray, (max(1, w // 4), max(1, h // 4)), interpolation=cv2.INTER_AREA)
+    k = max(7, (max(small.shape) // 20) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    bg = cv2.morphologyEx(small, cv2.MORPH_CLOSE, kernel)    # ink is replaced by paper level
+    bg = cv2.GaussianBlur(bg, (0, 0), k / 3.0)               # smooth, so no blocky edges
+    bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    scale = np.minimum(255.0 / np.maximum(bg, 1.0), FLATTEN_MAX_SCALE)
+    src = img.astype(np.float32)
+    flat = src * (scale[..., None] if img.ndim == 3 else scale)
+    out = src * (1.0 - level) + flat * level
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 # ---------------------------------------------- original-colour darkening ----
 
 def paper_mask(img):
@@ -265,6 +295,10 @@ def enhance(img, mode, cfg=None):
     if mode == BW:
         return enhance_bw(img, cfg)
     if mode == MENTOR:
+        # Optional step 0: even out the page light (brightness only).
+        # Then the mentor's darkening and unsharp masking, unchanged.
+        if getattr(cfg, "flatten_enabled", False):
+            img = flatten_background(img, getattr(cfg, "flatten_level", 1.0))
         return mentor_enhance.mentor_clean(img, cfg)
     return img
 

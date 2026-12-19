@@ -7,6 +7,7 @@
 
 Uses the same engine as main.py: camera.py, processor.py, autocapture.py,
 session.py and pdf_exporter.py. Keep them, and formo.ico, in the same folder.
+Export PDF asks Normal or Searchable (OCR) every time: see export_flow.py.
 
 Where scans are saved:
   * built .exe : a "scans" folder next to FORMO_SCANNER.exe (wherever it was installed)
@@ -35,9 +36,10 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
 import processor as proc
 from autocapture import AutoCapture
 from camera import Camera, FolderSource, list_cameras
-from pdf_exporter import export_pdf
 from session import Session
 import frame_merge                                          # optional frame averaging
+import export_flow                                          # Export PDF: asks Normal / Searchable
+import light_meter                                          # live lighting meter
 from settings_dialog import EnhancementSettingsDialog   # enhancement settings window
 
 APP_NAME = "FORMO Scanner"
@@ -320,6 +322,7 @@ class MainWindow(QMainWindow):
         self.locked_focus = None       # focus value to hold while autofocus is off
         self._soft = 0                 # how many clarity checks in a row looked soft
         self.focusing = False          # True while "Find sharpest focus" is running
+        self.exporting = False         # True while a searchable (OCR) PDF is being made
         self.readback_ok = True        # False if the camera reports a focus value we did not set
         self.focus_done.connect(self._focus_sweep_done)
 
@@ -549,7 +552,25 @@ class MainWindow(QMainWindow):
         self._set_sharp_color(C["dis_fill"])
         v.addWidget(self.lbl_sharp)
         v.addWidget(self.bar_sharp)
-        self.chk_af = QCheckBox("Autofocus (turn off to set focus by hand)")
+        # Live lighting meter: good / too dark / too bright / uneven (works on any page)
+        self.lbl_light = QLabel("Light: -")
+        self.lbl_light.setStyleSheet(f"font-weight:700; color:{C['text']};")
+        self.lbl_light.setWordWrap(True)
+        light_tip = ("Live check of the light on the page. 'Too bright' means the paper looks "
+                     "pure white (lower the lamp). 'Uneven' means one side of the page is "
+                     "darker (move the lamps). It works on any page, and best on a blank sheet.")
+        self.lbl_light.setToolTip(light_tip)
+        self.bar_light = QProgressBar()
+        self.bar_light.setToolTip(light_tip)
+        self.bar_light.setRange(0, 100)
+        self.bar_light.setTextVisible(False)
+        self.bar_light.setFixedHeight(10)
+        self._light_color = None
+        self._light_ema = None
+        self._set_light_color(C["dis_fill"])
+        v.addWidget(self.lbl_light)
+        v.addWidget(self.bar_light)
+        self.chk_af =QCheckBox("Autofocus (turn off to set focus by hand)")
         self.chk_af.setChecked(True)
         style_check(self.chk_af, C["g_focus"])
         self.chk_af.toggled.connect(self.toggle_autofocus)
@@ -593,7 +614,8 @@ class MainWindow(QMainWindow):
         self.btn_undo.clicked.connect(self.undo)
         style_button(self.btn_undo, C["amber"])
         self.btn_pdf = QPushButton("Export PDF   (P)")
-        self.btn_pdf.setToolTip("Combine all pages of this session into one PDF")
+        self.btn_pdf.setToolTip("Combine all pages of this session into one PDF "
+                                "(asks: normal or searchable)")
         self.btn_pdf.clicked.connect(self.export)
         style_button(self.btn_pdf, C["blue"])
         self.btn_open = QPushButton("Open scan folder")
@@ -733,7 +755,36 @@ class MainWindow(QMainWindow):
             f"QProgressBar{{background:{C['track']}; border:none; border-radius:5px;}}"
             f"QProgressBar::chunk{{background:{color}; border-radius:5px;}}")
 
+    def _set_light_color(self, color):
+        if color == self._light_color:
+            return
+        self._light_color = color
+        self.bar_light.setStyleSheet(
+            f"QProgressBar{{background:{C['track']}; border:none; border-radius:5px;}}"
+            f"QProgressBar::chunk{{background:{color}; border-radius:5px;}}")
+
+    def reset_light(self):
+        self._light_ema = None
+        self.bar_light.setValue(0)
+        self.lbl_light.setText("Light: -")
+        self._set_light_color(C["dis_fill"])
+
+    def update_light(self, pv):
+        """Live lighting meter, from the clean preview frame (see light_meter.py)."""
+        r = light_meter.light_check(pv, self.corners)
+        if r["state"] == "none":
+            self.reset_light()
+            return
+        # Smooth the bar so it does not jump; the words come from the latest check.
+        self._light_ema = r["score"] if self._light_ema is None else \
+            0.7 * self._light_ema + 0.3 * r["score"]
+        color = {"ok": C["ok"], "warn": C["mid"], "bad": C["bad"]}[r["state"]]
+        self.bar_light.setValue(int(round(self._light_ema)))
+        self.lbl_light.setText(r["text"])
+        self._set_light_color(color)
+
     def reset_sharpness(self):
+        self.reset_light()
         self.locked_focus = None
         self._soft = 0
         self.sharp_ema = None
@@ -916,6 +967,8 @@ class MainWindow(QMainWindow):
         self._tick_n += 1
         if self.live and self._tick_n % 4 == 0:
             self.update_sharpness(pv)
+        if self.live and self._tick_n % 8 == 0:        # about 4 times a second
+            self.update_light(pv)
         if self._tick_n % 30 == 0:        # about once a second
             self.keep_focus_locked()
         # Auto-capture is paused while the focus search moves the lens.
@@ -1185,6 +1238,9 @@ class MainWindow(QMainWindow):
         if self.focusing:
             self.say("Focus search is running - wait a few seconds.")
             return
+        if self.exporting:
+            self.say("A searchable PDF is being made - wait until it finishes.")
+            return
         t0 = time.time()
         frame = None
         n_avg = 1                      # how many frames were combined (1 = a single frame)
@@ -1257,6 +1313,9 @@ class MainWindow(QMainWindow):
             self.thumbs.scrollToItem(item)
 
     def undo(self):
+        if self.exporting:
+            self.say("A searchable PDF is being made - wait until it finishes.")
+            return
         removed = self.session.undo()
         if not removed:
             self.say("Nothing to undo")
@@ -1269,21 +1328,8 @@ class MainWindow(QMainWindow):
         self.update_controls()
 
     def export(self):
-        if self.session.page_count == 0:
-            self.say("No pages yet - capture at least one page first.")
-            return
-        try:
-            path, n = export_pdf(self.session.dir)
-        except Exception as e:
-            QMessageBox.warning(self, "PDF export failed", str(e))
-            return
-        self.say(f"PDF with {n} pages saved: {path}", 10000)
-        box = QMessageBox(self)
-        box.setWindowTitle("PDF saved")
-        box.setText(f"PDF with {n} pages saved:\n{path}")
-        box.setStandardButtons(QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Ok)
-        if box.exec() == QMessageBox.StandardButton.Open:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        """Export PDF: asks every time - normal PDF or searchable (OCR). See export_flow.py."""
+        export_flow.run(self)
 
     def next_image(self):
         if self.src is None or self.live:
@@ -1307,6 +1353,9 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def new_session(self):
+        if self.exporting:
+            self.say("A searchable PDF is being made - wait until it finishes.")
+            return
         if self.session.page_count and QMessageBox.question(
                 self, "New session",
                 "Start a new session? The pages saved so far stay in their folder.") \
@@ -1321,6 +1370,9 @@ class MainWindow(QMainWindow):
 
     def choose_save_folder(self):
         """Let the user pick where scans are saved. The choice is remembered."""
+        if self.exporting:
+            self.say("A searchable PDF is being made - wait until it finishes.")
+            return
         folder = QFileDialog.getExistingDirectory(
             self, "Choose where scans are saved", str(self.out_root))
         if not folder:

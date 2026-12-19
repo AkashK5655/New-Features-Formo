@@ -23,8 +23,8 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QDoubleSpinBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-                               QPushButton, QScrollArea, QSizePolicy, QSpinBox,
-                               QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 import calibrate
 import enhance_config as ecfg
@@ -105,6 +105,10 @@ class EnhancementSettingsDialog(QDialog):
             groups[group].addRow(lab, w)
             self._widgets[key] = (kind, w)
 
+        # The flatten level box only matters when flattening is ticked.
+        if "flatten_enabled" in self._widgets and "flatten_level" in self._widgets:
+            self._widgets["flatten_enabled"][1].toggled.connect(self._update_enabled)
+
         col.addStretch(1)
 
         scroll = QScrollArea()
@@ -112,6 +116,12 @@ class EnhancementSettingsDialog(QDialog):
         scroll.setWidget(host)
         scroll.setFixedWidth(430)
         return scroll
+
+    def _update_enabled(self, *_):
+        """Grey out Flatten level while flattening is off."""
+        if "flatten_enabled" in self._widgets and "flatten_level" in self._widgets:
+            on = self._widgets["flatten_enabled"][1].isChecked()
+            self._widgets["flatten_level"][1].setEnabled(on)
 
     def _make_widget(self, key, kind, lo, hi, step, extra):
         if kind == "float":
@@ -203,6 +213,7 @@ class EnhancementSettingsDialog(QDialog):
             else:
                 w.setCurrentText(str(v))
         self._loading = False
+        self._update_enabled()
 
     def _read_controls(self):
         for key, (kind, w) in self._widgets.items():

@@ -43,15 +43,18 @@ def measure_blank_page(img_bgr):
 
 
 def suggest(m):
-    """Map measurements to config changes and warnings."""
+    """Map measurements to config changes and warnings (plain English)."""
     changes, warnings = {}, []
     changes["max_gain"] = float(np.clip(round(m["gain_needed"] * 1.2 * 4) / 4, 1.5, 6.0))
     if m["brightness"] < 120:
-        warnings.append("Light too dim: add light, or the photo will be noisy.")
+        warnings.append("The page is too dark. Add more light, or the picture will look grainy.")
     if m["clipped_fraction"] > 0.02:
-        warnings.append("Glare on the page: move the lights or change their angle.")
+        warnings.append("Some parts of the page are too bright (shiny spots). "
+                        "Move the lamps to the side or tilt them, then try again. "
+                        "Use a plain blank white sheet for this test.")
     if m["unevenness"] > 0.35:
-        warnings.append("Lighting very uneven: move or balance the lights if possible.")
+        warnings.append("The light is uneven: one side of the page is much darker. "
+                        "Move the lamps so both sides get the same light.")
     return changes, warnings
 
 
