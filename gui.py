@@ -40,6 +40,9 @@ from session import Session
 import frame_merge                                          # optional frame averaging
 import export_flow                                          # Export PDF: asks Normal / Searchable
 import light_meter                                          # live lighting meter
+import book_check                                           # book centre (fold) check
+import fold_check                                           # folded corners / edges check
+import staple_check                                         # stapled sheets check
 from settings_dialog import EnhancementSettingsDialog   # enhancement settings window
 
 APP_NAME = "FORMO Scanner"
@@ -1259,6 +1262,10 @@ class MainWindow(QMainWindow):
             return
         no_page = self.corners is None
         split = self.chk_split.isChecked()
+        issues = self._page_issues(frame, split)   # problems found in this exact capture
+        if self._ask_retake(issues):       # operator pressed OK: he will fix it and retake
+            self.say("Not saved - fix the page and capture again.", 8000)
+            return
         self.timer.stop()  # no new frames while we process and save
         try:
             self.say("Saving...", 60000)
@@ -1286,6 +1293,52 @@ class MainWindow(QMainWindow):
         finally:
             self.timer.start(33)
         self.update_controls()
+
+    def _page_issues(self, frame, split):
+        """Quick checks on the picture about to be saved. Returns [(problem, solution), ...]."""
+        issues = []
+        try:
+            pv = self.make_preview(frame)
+            if split:                                   # problem 1: glued pages, deep fold
+                bk = book_check.book_check(pv, self.corners, self.offset_frac())
+                if bk and bk["state"] in ("warn", "bad"):
+                    issues.append(("the pages are not flat, so words in the middle may be hidden.",
+                                   "kindly flatten the pages, then scan again."))
+            fd = fold_check.fold_check(pv)              # problem 2: folded corner / edge
+            if fd and fd["state"] == "warn":
+                issues.append((f"the page is folded ({fd['where']}), so some words may be hidden.",
+                               "kindly unfold the page and flatten it, then scan again."))
+            sp = staple_check.staple_check(pv)          # problem 3: stapled printed sheet
+            if sp and sp["state"] == "warn":
+                issues.append(("a stapled sheet is on this page, so the page under it is hidden.",
+                               "do not remove the staple - flip the sheet over it, scan the page "
+                               "under it, then scan the sheet itself."))
+        except Exception:
+            pass                                        # a check must never stop a scan
+        return issues
+
+    def _ask_retake(self, issues):
+        """Asked BEFORE saving.
+        OK     = the operator will fix the page -> nothing is saved, he retakes.
+        Cancel = he ignores the warning -> the page is saved as it is.
+        Returns True when the capture must be dropped."""
+        if not issues:
+            return False
+        self.timer.stop()                      # no live frames / auto-capture while it is open
+        try:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("FORMO Scanner")
+            box.setText("\n\n".join(f"Problem: {p}\nSolution: {s}" for p, s in issues))
+            box.setStandardButtons(QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(QMessageBox.StandardButton.Ok)
+            box.button(QMessageBox.StandardButton.Ok).setText("OK - retake (do not save)")
+            box.button(QMessageBox.StandardButton.Cancel).setText("Ignore - save anyway")
+            retake = box.exec() == QMessageBox.StandardButton.Ok
+        finally:
+            self.auto.reset()
+            self.timer.start(33)
+        return retake
 
     def _darkness_note(self):
         """Show the darkness actually used, so a wrong/unsaved setting is obvious."""
