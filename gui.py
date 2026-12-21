@@ -44,6 +44,7 @@ import book_check                                           # book centre (fold)
 import fold_check                                           # folded corners / edges check
 import staple_check                                         # stapled sheets check
 from settings_dialog import EnhancementSettingsDialog   # enhancement settings window
+import finger_check
 
 APP_NAME = "FORMO Scanner"
 PREVIEW_W, PREVIEW_H = 1280, 720
@@ -1327,9 +1328,17 @@ class MainWindow(QMainWindow):
             if sp and sp["state"] == "warn":
                 issues.append(("a stapled sheet is on this page.",
                                " remove the staple - scan the page, "
-                               "steple again the pages after scanning is done"))
+                               "staple again the pages after scanning is done"))
         except Exception as e:
             print("staple_check error:", e)
+
+        try:                                            # problem 4: finger on the page
+            fc = finger_check.finger_check(frame)
+            if fc["state"] == "warn":
+                issues.append(("your finger is covering the page.",
+                               "kindly move it to the blank edge, then scan again."))
+        except Exception as e:
+            print("finger_check error:", e)
 
         return issues
 

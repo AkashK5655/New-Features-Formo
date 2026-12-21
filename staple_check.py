@@ -10,10 +10,17 @@ def staple_check(bgr):
                            cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9)))
     mask = (hat > 24).astype(np.uint8)
     n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    # staples sit at the top of a sheet: find the paper and search only its top strip
+    paper_mask = cv2.morphologyEx((g > 110).astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    cnts, _ = cv2.findContours(paper_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return {"state": "ok", "marks": []}
+    _, top, _, page_h = cv2.boundingRect(max(cnts, key=cv2.contourArea))
+    limit = top + 0.12 * page_h
     found = []
     for i in range(1, n):
         x, y, w, h, area = stats[i]
-        if area < 20 or max(w, h) > 70 or x < 25 or y < 25 \
+        if area < 20 or y > limit or max(w, h) > 70 or x < 25 or y < 25 \
                 or x + w > g.shape[1] - 25 or y + h > g.shape[0] - 25:
             continue
         pts = np.column_stack(np.where(lab[y:y + h, x:x + w] == i)).astype(np.float32)
