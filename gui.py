@@ -515,6 +515,25 @@ class MainWindow(QMainWindow):
         style_check(self.chk_avg, C["g_scan"])
         v.addWidget(self.chk_avg)
         panel.addWidget(g_scan)
+                # Warnings: each check can be switched on/off (remembered between launches)
+        
+        # Detection and Warning: one ON/OFF control
+        g_warn = QGroupBox("Detection and Warning")
+        style_group(g_warn, C["g_scan"])
+        v = group_layout(g_warn)
+
+        self.warn_enabled = QCheckBox("Enable Detection and Warning")
+        self.warn_enabled.setChecked(
+            self.settings.value("warnings_enabled", True, bool)
+        )
+        self.warn_enabled.toggled.connect(
+            lambda on: self.settings.setValue("warnings_enabled", on)
+        )
+        style_check(self.warn_enabled, C["g_scan"])
+        v.addWidget(self.warn_enabled)
+
+        panel.addWidget(g_warn)
+
 
         # Auto-capture
         g_auto = QGroupBox("3  Auto-capture (optional)")
@@ -1295,52 +1314,66 @@ class MainWindow(QMainWindow):
             self.timer.start(33)
         self.update_controls()
 
+    
     def _page_issues(self, frame, split):
-        """Quick checks on the picture about to be saved. Returns [(problem, solution), ...].
-        Each check has its own try, so one failing check never stops the others."""
+        """Run all four warning checks when Detection and Warning is ON."""
         issues = []
+
+        if not self.warn_enabled.isChecked():
+            return issues
+
         try:
             pv = self.make_preview(frame)
-            # the exact picture the checks see (send this file if a warning looks wrong)
-            cv2.imwrite(str(Path(__file__).resolve().parent / "debug_last_capture.png"), pv)
+            cv2.imwrite(
+                str(Path(__file__).resolve().parent / "debug_last_capture.png"),
+                pv
+            )
         except Exception:
             return issues
 
-        try:                                            # problem 1: glued pages, deep fold
+        try:
             offset = self.offset_frac() if split else 0.0
             bk = book_check.book_check(pv, self.corners, offset)
             if bk and bk["state"] in ("warn", "bad"):
-                issues.append(("the pages are not flat, so words in the middle may be hidden.",
-                               "kindly flatten the pages, then scan again."))
+                issues.append((
+                    "the pages are not flat, so words in the middle may be hidden.",
+                    "kindly flatten the pages, then scan again."
+                ))
         except Exception as e:
             print("book_check error:", e)
 
-        try:                                            # problem 2: folded corner / edge
+        try:
             fd = fold_check.fold_check(pv)
             if fd and fd["state"] == "warn":
-                issues.append(("the page is folded, so some words may be hidden.",
-                               "kindly unfold the page and flatten it, then scan again."))
+                issues.append((
+                    "the page is folded, so some words may be hidden.",
+                    "kindly unfold the page and flatten it, then scan again."
+                ))
         except Exception as e:
             print("fold_check error:", e)
 
-        try:                                            # problem 3: stapled printed sheet
+        try:
             sp = staple_check.staple_check(frame)
             if sp and sp["state"] == "warn":
-                issues.append(("a stapled sheet is on this page.",
-                               " remove the staple - scan the page, "
-                               "staple again the pages after scanning is done"))
+                issues.append((
+                    "a stapled sheet is on this page.",
+                    "remove the staple - scan the page, staple again after scanning."
+                ))
         except Exception as e:
             print("staple_check error:", e)
 
-        try:                                            # problem 4: finger on the page
+        try:
             fc = finger_check.finger_check(frame)
-            if fc["state"] == "warn":
-                issues.append(("your finger is covering the page.",
-                               "kindly move it to the blank edge, then scan again."))
+            if fc and fc["state"] == "warn":
+                issues.append((
+                    "your finger is covering the page.",
+                    "kindly move it to the blank edge, then scan again."
+                ))
         except Exception as e:
             print("finger_check error:", e)
 
         return issues
+
 
     def _ask_retake(self, issues):
         """Asked BEFORE saving.
