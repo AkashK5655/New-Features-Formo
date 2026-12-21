@@ -88,11 +88,27 @@ def _metal_marks(bgr):
     return found
 
 
+def _paper_around(bgr, box):
+    """A staple lies on paper. The edge of a finger, hand or other object does not."""
+    k = 1280.0 / bgr.shape[1]
+    g = cv2.cvtColor(cv2.resize(bgr, None, fx=k, fy=k), cv2.COLOR_BGR2GRAY)
+    x, y, w, h = (int(round(v * k)) for v in box)
+    x0, y0 = max(0, x - 14), max(0, y - 14)
+    area = g[y0:y + h + 14, x0:x + w + 14]
+    ring = np.ones(area.shape, bool)
+    ring[max(0, y - 3 - y0):y + h + 3 - y0, max(0, x - 3 - x0):x + w + 3 - x0] = False
+    v = area[ring].astype(np.float32)
+    level = float(np.percentile(v, 80))
+    plain = np.mean(np.abs(v - level) < 25)                  # paper
+    mid = np.mean((v > level * 0.4) & (v < level - 25))      # skin, glove or other object
+    return plain >= 0.6 and mid <= 0.15
+
+
 def staple_check(bgr):
     """Old result first; the metal search can only add marks."""
     old = _old_staple_check(bgr)
     marks = list(old["marks"])
     for m in _metal_marks(bgr):
-        if all(abs(m[0] - o[0]) > 30 or abs(m[1] - o[1]) > 30 for o in marks):
+        if _paper_around(bgr, m) and all(abs(m[0] - o[0]) > 30 or abs(m[1] - o[1]) > 30 for o in marks):
             marks.append(m)
     return {"state": "warn" if marks else "ok", "marks": marks}
