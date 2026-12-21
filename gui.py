@@ -1295,26 +1295,42 @@ class MainWindow(QMainWindow):
         self.update_controls()
 
     def _page_issues(self, frame, split):
-        """Quick checks on the picture about to be saved. Returns [(problem, solution), ...]."""
+        """Quick checks on the picture about to be saved. Returns [(problem, solution), ...].
+        Each check has its own try, so one failing check never stops the others."""
         issues = []
         try:
             pv = self.make_preview(frame)
-            if split:                                   # problem 1: glued pages, deep fold
+            # the exact picture the checks see (send this file if a warning looks wrong)
+            cv2.imwrite(str(Path(__file__).resolve().parent / "debug_last_capture.png"), pv)
+        except Exception:
+            return issues
+
+        if split:                                       # problem 1: glued pages, deep fold
+            try:
                 bk = book_check.book_check(pv, self.corners, self.offset_frac())
                 if bk and bk["state"] in ("warn", "bad"):
                     issues.append(("the pages are not flat, so words in the middle may be hidden.",
                                    "kindly flatten the pages, then scan again."))
-            fd = fold_check.fold_check(pv)              # problem 2: folded corner / edge
+            except Exception as e:
+                print("book_check error:", e)
+
+        try:                                            # problem 2: folded corner / edge
+            fd = fold_check.fold_check(pv)
             if fd and fd["state"] == "warn":
-                issues.append((f"the page is folded ({fd['where']}), so some words may be hidden.",
+                issues.append(("the page is folded, so some words may be hidden.",
                                "kindly unfold the page and flatten it, then scan again."))
-            sp = staple_check.staple_check(pv)          # problem 3: stapled printed sheet
+        except Exception as e:
+            print("fold_check error:", e)
+
+        try:                                            # problem 3: stapled printed sheet
+            sp = staple_check.staple_check(frame)
             if sp and sp["state"] == "warn":
-                issues.append(("a stapled sheet is on this page, so the page under it is hidden.",
-                               "do not remove the staple - flip the sheet over it, scan the page "
-                               "under it, then scan the sheet itself."))
-        except Exception:
-            pass                                        # a check must never stop a scan
+                issues.append(("a stapled sheet is on this page.",
+                               " remove the staple - scan the page, "
+                               "steple again the pages after scanning is done"))
+        except Exception as e:
+            print("staple_check error:", e)
+
         return issues
 
     def _ask_retake(self, issues):
@@ -1328,7 +1344,7 @@ class MainWindow(QMainWindow):
         try:
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowTitle("FORMO Scanner")
+            box.setWindowTitle("FORMO SCANNER")
             box.setText("\n\n".join(f"Problem: {p}\nSolution: {s}" for p, s in issues))
             box.setStandardButtons(QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
             box.setDefaultButton(QMessageBox.StandardButton.Ok)
