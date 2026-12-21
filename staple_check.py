@@ -36,3 +36,63 @@ def staple_check(bgr):
         if paper > 120 and busy.mean() < 0.04 and dark.mean() < 0.04 and np.mean(np.abs(g[box] - paper) < 25) > 0.93:
             found.append((int(x / k), int(y / k), int(w / k), int(h / k)))
     return {"state": "warn" if found else "ok", "marks": found}
+
+
+# ---------- ADDED below. The code above is unchanged. ----------
+_old_staple_check = staple_check
+
+
+def _line_kernel(deg, length=15):
+    k = np.zeros((length, length), np.uint8)
+    c = length // 2
+    dx, dy = np.cos(np.radians(deg)) * c, np.sin(np.radians(deg)) * c
+    cv2.line(k, (int(round(c - dx)), int(round(c - dy))), (int(round(c + dx)), int(round(c + dy))), 1, 1)
+    return k
+
+
+def _metal_marks(bgr):
+    """Short straight marks that shine like metal, anywhere on the picture."""
+    k = 1280.0 / bgr.shape[1]
+    small = cv2.resize(bgr, None, fx=k, fy=k)
+    g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    sat = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[..., 1].astype(np.float32)
+    rect = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
+    paper = cv2.medianBlur(cv2.morphologyEx(g, cv2.MORPH_CLOSE, rect), 31).astype(np.float32)
+    dark = (cv2.morphologyEx(g, cv2.MORPH_BLACKHAT, rect) > np.maximum(18, paper * 0.12)).astype(np.uint8)
+    light = (g.astype(np.float32) > paper + 18).astype(np.uint8)
+    dark = cv2.morphologyEx(dark | light, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    found = []
+    # one angle at a time, so a staple touching words or lines is still cut out on its own
+    for deg in range(0, 180, 15):
+        lines = cv2.morphologyEx(dark, cv2.MORPH_OPEN, _line_kernel(deg))
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(lines, 8)
+        for i in range(1, n):
+            x, y, w, h, area = stats[i]
+            if area < 30 or max(w, h) > 60 or x < 6 or y < 6 or x + w > g.shape[1] - 6 or y + h > g.shape[0] - 6:
+                continue
+            yy, xx = np.nonzero(lab[y:y + h, x:x + w] == i)
+            (_, _), (a, b), _ = cv2.minAreaRect(np.column_stack([xx, yy]).astype(np.float32))
+            long_side, short_side = max(a, b) + 1, min(a, b) + 1
+            if not (16 <= long_side <= 55 and short_side <= 11 and long_side / short_side >= 3):
+                continue
+            yy, xx = yy + y, xx + x
+            values, level = g[yy, xx].astype(np.float32), float(np.median(paper[yy, xx]))
+            if level < 60 or np.median(sat[yy, xx]) > 110:          # not paper, or coloured ink
+                continue
+            glint = np.mean(values > level + 12)                    # reflection off the wire
+            body = np.mean(values < level * 0.8)
+            if glint >= 0.08 and body >= 0.25:
+                box = (int(x / k), int(y / k), int(w / k), int(h / k))
+                if all(abs(box[0] - f[0]) > 20 / k or abs(box[1] - f[1]) > 20 / k for f in found):
+                    found.append(box)
+    return found
+
+
+def staple_check(bgr):
+    """Old result first; the metal search can only add marks."""
+    old = _old_staple_check(bgr)
+    marks = list(old["marks"])
+    for m in _metal_marks(bgr):
+        if all(abs(m[0] - o[0]) > 30 or abs(m[1] - o[1]) > 30 for o in marks):
+            marks.append(m)
+    return {"state": "warn" if marks else "ok", "marks": marks}
