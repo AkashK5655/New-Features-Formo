@@ -91,3 +91,82 @@ def book_check(bgr, corners=None, offset_frac=0.0):
         text, fix = "Book centre: flat enough", ""
     return {"state": state, "text": text, "fix": fix, "depth": depth,
             "width": width, "score": score}
+
+
+# ---------- ADDED: whole-page scan. The code above is unchanged. ----------
+_old_book_check = book_check
+
+
+def _whole_page(bgr, corners):
+    """Grey picture of the page only: from corners, else the largest bright area."""
+    h, w = bgr.shape[:2]
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    if corners is not None:
+        pts = np.asarray(corners, np.float32) * np.array([w, h], np.float32)
+        dst = np.float32([[0, 0], [SHOW_W - 1, 0], [SHOW_W - 1, SHOW_H - 1], [0, SHOW_H - 1]])
+        M = cv2.getPerspectiveTransform(pts.astype(np.float32), dst)
+        return cv2.warpPerspective(g, M, (SHOW_W, SHOW_H))
+    _, mask = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    if n > 1:
+        x, y, bw, bh, _ = stats[1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))]
+        if bw * bh > 0.2 * w * h:
+            g = g[y:y + bh, x:x + bw]
+    return cv2.resize(g, (SHOW_W, SHOW_H), interpolation=cv2.INTER_AREA)
+
+
+def _scan(g):
+    """Darkest full-height column anywhere on the page, compared with the paper."""
+    band = g[int(SHOW_H * 0.10):int(SHOW_H * 0.90)]
+    prof = np.percentile(band, 80, axis=0).astype(np.float32)
+    prof = cv2.blur(prof.reshape(1, -1), (13, 1)).ravel()[10:-10]
+    ref = float(np.percentile(prof, 75))
+    return 0.0 if ref < 60 else float(np.clip(1.0 - prof.min() / ref, 0.0, 1.0))
+
+
+def book_check(bgr, corners=None, offset_frac=0.0):
+    """Returns the worse of the old centre check and the whole-page scan."""
+    old = _old_book_check(bgr, corners, offset_frac)
+    depth = _scan(_whole_page(bgr, corners))
+    if depth < DEPTH_WARN or (old is not None and old["depth"] >= depth):
+        if old is not None:
+            return old
+    bad, warn = depth >= DEPTH_BAD, depth >= DEPTH_WARN
+    state = "bad" if bad else "warn" if warn else "ok"
+    score = float(np.clip(100.0 * (1.0 - depth / DEPTH_BAD * 0.7), 0, 100))
+    score = min(score, 35.0) if bad else min(max(score, 40.0), 75.0) if warn else max(score, 90.0)
+    text = ("Book page: deep fold - words may be hidden" if bad else
+            "Book page: curving into a fold - words may be cut" if warn else
+            "Book page: flat enough")
+    return {"state": state, "text": text, "fix": "", "depth": depth,
+            "width": old["width"] if old else 0.0, "score": score}
+
+
+# ---------- ADDED: thin crease line (words lost in the fold, almost no shadow) ----------
+CREASE_DIP = 0.012          # line at least 1.2% darker than the paper right beside it
+CREASE_STRIPS = 7           # must show in 7 of 8 height strips, the top one included
+_shadow_book_check = book_check
+
+
+def _crease(g):
+    """True when one thin, faint, near-upright line runs down the whole page."""
+    strips = []
+    for part in np.array_split(g.astype(np.float32), 8):
+        prof = np.percentile(part, 70, axis=0).astype(np.float32)
+        pad = np.pad(prof, 12, mode="edge")
+        base = np.median(np.lib.stride_tricks.sliding_window_view(pad, 25), axis=1)
+        strips.append((base - prof) / np.maximum(base, 60))
+    for x in range(int(SHOW_W * 0.15), int(SHOW_W * 0.85)):
+        hits = [s[x - 5:x + 6].max() > CREASE_DIP for s in strips]
+        if hits[0] and sum(hits) >= CREASE_STRIPS:
+            return True
+    return False
+
+
+def book_check(bgr, corners=None, offset_frac=0.0):
+    """Shadow checks first. If they say ok, also look for a crease line."""
+    result = _shadow_book_check(bgr, corners, offset_frac)
+    if result["state"] == "ok" and _crease(_whole_page(bgr, corners)):
+        result = dict(result, state="warn", score=70.0,
+                      text="Book centre: crease line - words in the fold may be hidden")
+    return result

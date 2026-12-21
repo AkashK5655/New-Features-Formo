@@ -1306,14 +1306,14 @@ class MainWindow(QMainWindow):
         except Exception:
             return issues
 
-        if split:                                       # problem 1: glued pages, deep fold
-            try:
-                bk = book_check.book_check(pv, self.corners, self.offset_frac())
-                if bk and bk["state"] in ("warn", "bad"):
-                    issues.append(("the pages are not flat, so words in the middle may be hidden.",
-                                   "kindly flatten the pages, then scan again."))
-            except Exception as e:
-                print("book_check error:", e)
+        try:                                            # problem 1: glued pages, deep fold
+            offset = self.offset_frac() if split else 0.0
+            bk = book_check.book_check(pv, self.corners, offset)
+            if bk and bk["state"] in ("warn", "bad"):
+                issues.append(("the pages are not flat, so words in the middle may be hidden.",
+                               "kindly flatten the pages, then scan again."))
+        except Exception as e:
+            print("book_check error:", e)
 
         try:                                            # problem 2: folded corner / edge
             fd = fold_check.fold_check(pv)
