@@ -46,8 +46,12 @@ import staple_check                                         # stapled sheets che
 from settings_dialog import EnhancementSettingsDialog   # enhancement settings window
 import finger_check
 import overlap_check
+import overlap_loose_addon
 import gummed_check
 import centre_paper_check
+import thread_check                                         # pages tied with thread
+import torn_check
+
 
 APP_NAME = "FORMO Scanner"
 PREVIEW_W, PREVIEW_H = 1280, 720
@@ -1319,7 +1323,7 @@ class MainWindow(QMainWindow):
 
     
     def _page_issues(self, frame, split):
-        """Run all four warning checks when Detection and Warning is ON."""
+        """Run all the warning checks when Detection and Warning is ON."""
         issues = []
 
         if not self.warn_enabled.isChecked():
@@ -1334,7 +1338,7 @@ class MainWindow(QMainWindow):
         except Exception:
             return issues
 
-        try:
+        try:                                            # pages not flat at the centre
             offset = self.offset_frac() if split else 0.0
             bk = book_check.book_check(pv, self.corners, offset)
             if bk and bk["state"] in ("warn", "bad"):
@@ -1345,7 +1349,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             print("book_check error:", e)
 
-        try:
+        try:                                            # folded corner or edge
             fd = fold_check.fold_check(pv)
             if fd and fd["state"] == "warn":
                 issues.append((
@@ -1355,7 +1359,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             print("fold_check error:", e)
 
-        try:
+        try:                                            # stapled sheet
             sp = staple_check.staple_check(frame)
             if sp and sp["state"] == "warn":
                 issues.append((
@@ -1365,7 +1369,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             print("staple_check error:", e)
 
-        try:
+        try:                                            # finger on the page
             fc = finger_check.finger_check(frame)
             if fc and fc["state"] == "warn":
                 issues.append((
@@ -1374,6 +1378,17 @@ class MainWindow(QMainWindow):
                 ))
         except Exception as e:
             print("finger_check error:", e)
+
+        try:                                            # pages tied with a thread
+            th = thread_check.thread_check(frame)
+            if th and th["state"] == "warn":
+                issues.append((
+                    "the pages are tied with a thread, so they cannot lie flat.",
+                    "kindly untie the thread, scan the page, then tie the pages again."
+                ))
+        except Exception as e:
+            print("thread_check error:", e)
+
         try:                                            # problem 5: pages of different sizes overlap
             ov = overlap_check.overlap_check(frame)
             if ov and ov["state"] == "warn":
@@ -1383,6 +1398,7 @@ class MainWindow(QMainWindow):
                 ))
         except Exception as e:
             print("overlap_check error:", e)
+
         try:                                            # problem 6: photo or paper gummed at the page edge
             gm = gummed_check.gummed_check(frame)
             if gm and gm["state"] == "warn":
@@ -1392,6 +1408,7 @@ class MainWindow(QMainWindow):
                 ))
         except Exception as e:
             print("gummed_check error:", e)
+
         try:                                            # problem 8: gummed paper hanging over the centre
             cp = centre_paper_check.centre_paper_check(frame, self.corners)
             if cp and cp["state"] == "warn":
@@ -1406,6 +1423,38 @@ class MainWindow(QMainWindow):
         except Exception as e:
             print("centre_paper_check error:", e)
 
+        try:                                            # problem 9: loose paper inside the register
+            centre_found = any(i[0].startswith("a pasted paper is hanging") for i in issues)
+            if not centre_found and overlap_loose_addon.overlap_check(frame)["state"] == "warn":
+                # same paper as problems 5 and 6, so show only this message
+                issues = [i for i in issues if not i[0].startswith(
+                    ("pages of different sizes", "a photo or paper is stuck"))]
+                issues.append((
+                    "a loose paper is lying inside the page and may cover the writing.",
+                    "remove it, scan the page, then scan the paper separately."
+                ))
+        except Exception as e:
+            print("loose paper check error:", e)
+
+        # problem 10: tied paper (ticked by the operator), never say "remove it"
+        tied_box = getattr(self, "chk_tied", None)
+        if tied_box is not None and tied_box.isChecked():
+            issues = [i for i in issues if not i[0].startswith(
+                ("pages of different sizes", "a photo or paper is stuck",
+                 "a loose paper is lying", "a pasted paper is hanging",
+                 "the pages are tied"))]
+        try:                                            # problem 11: torn, rolled or folded-in page
+            tc = torn_check.torn_check(frame)
+            if tc and tc["state"] == "warn":
+                # the same damage also sets off these two, so drop them
+                issues = [i for i in issues if not i[0].startswith(
+                    ("the page is folded", "a photo or paper is stuck"))]
+                issues.append((
+                    "the page is torn or folded at the edge, so writing may be hidden or missing.",
+                    "kindly open the fold, hold the torn part flat, then scan again."
+                ))
+        except Exception as e:
+            print("torn_check error:", e)
         return issues
 
 
