@@ -50,6 +50,20 @@ def _line_kernel(deg, length=15):
     return k
 
 
+def _ends_free(g, level, xx, yy):
+    """A staple stops. A sheet edge, shadow or ruled line keeps running past the mark."""
+    pts = np.column_stack([xx, yy]).astype(np.float32)
+    vx, vy, cx, cy = cv2.fitLine(pts, cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+    t = (pts[:, 0] - cx) * vx + (pts[:, 1] - cy) * vy
+    for end in (t.min(), t.max()):
+        for step in (8, 11, 14):
+            x = int(round(cx + vx * (end + np.sign(end - t.mean()) * step)))
+            y = int(round(cy + vy * (end + np.sign(end - t.mean()) * step)))
+            if 0 <= x < g.shape[1] and 0 <= y < g.shape[0] and abs(float(g[y, x]) - level) > 22:
+                return False
+    return True
+
+
 def _metal_marks(bgr):
     """Short straight marks that shine like metal, anywhere on the picture."""
     k = 1280.0 / bgr.shape[1]
@@ -80,8 +94,13 @@ def _metal_marks(bgr):
             if level < 60 or np.median(sat[yy, xx]) > 110:          # not paper, or coloured ink
                 continue
             glint = np.mean(values > level + 12)                    # reflection off the wire
-            body = np.mean(values < level * 0.8)
-            if glint >= 0.08 and body >= 0.25:
+            body = np.mean(values < level * 0.65)
+            on_wire = np.zeros(g.shape, np.uint8)
+            on_wire[yy, xx] = np.where(values < level * 0.65, 1, 0)
+            on_wire = cv2.dilate(on_wire, np.ones((7, 7), np.uint8))           # the wire itself
+            shine = values > level + 12
+            inside = np.mean(on_wire[yy[shine], xx[shine]] > 0) if shine.any() else 0.0
+            if glint >= 0.08 and body >= 0.25 and inside >= 0.7 and _ends_free(g, level, xx, yy):
                 box = (int(x / k), int(y / k), int(w / k), int(h / k))
                 if all(abs(box[0] - f[0]) > 20 / k or abs(box[1] - f[1]) > 20 / k for f in found):
                     found.append(box)

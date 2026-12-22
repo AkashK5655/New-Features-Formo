@@ -45,6 +45,7 @@ import fold_check                                           # folded corners / e
 import staple_check                                         # stapled sheets check
 from settings_dialog import EnhancementSettingsDialog   # enhancement settings window
 import finger_check
+import overlap_check
 
 APP_NAME = "FORMO Scanner"
 PREVIEW_W, PREVIEW_H = 1280, 720
@@ -1371,7 +1372,15 @@ class MainWindow(QMainWindow):
                 ))
         except Exception as e:
             print("finger_check error:", e)
-
+        try:                                            # problem 5: pages of different sizes overlap
+            ov = overlap_check.overlap_check(frame)
+            if ov and ov["state"] == "warn":
+                issues.append((
+                    "pages of different sizes are overlapping each other.",
+                    "kindly place one page at a time, then scan again."
+                ))
+        except Exception as e:
+            print("overlap_check error:", e)
         return issues
 
 
