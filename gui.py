@@ -47,6 +47,7 @@ from settings_dialog import EnhancementSettingsDialog   # enhancement settings w
 import finger_check
 import overlap_check
 import gummed_check
+import centre_paper_check
 
 APP_NAME = "FORMO Scanner"
 PREVIEW_W, PREVIEW_H = 1280, 720
@@ -1391,6 +1392,20 @@ class MainWindow(QMainWindow):
                 ))
         except Exception as e:
             print("gummed_check error:", e)
+        try:                                            # problem 8: gummed paper hanging over the centre
+            cp = centre_paper_check.centre_paper_check(frame, self.corners)
+            if cp and cp["state"] == "warn":
+                # one paper, one message: drop the ones caused by the same paper
+                issues = [i for i in issues if not i[0].startswith(
+                    ("pages of different sizes", "a photo or paper is stuck",
+                     "the pages are not flat"))]
+                issues.append((
+                    "a pasted paper is hanging over the centre and may cover the writing.",
+                    "kindly open it flat or lift it, then scan again."
+                ))
+        except Exception as e:
+            print("centre_paper_check error:", e)
+
         return issues
 
 
