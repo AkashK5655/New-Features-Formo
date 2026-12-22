@@ -170,3 +170,25 @@ def book_check(bgr, corners=None, offset_frac=0.0):
         result = dict(result, state="warn", score=70.0,
                       text="Book centre: crease line - words in the fold may be hidden")
     return result
+
+# ---------- ADDED: ruled column lines are not a crease. The code above is unchanged. ----------
+_crease_before_ruled_filter = _crease
+
+
+def _crease(g):
+    """A crease is one line (or two close together). A ruled register has several, spread out."""
+    if not _crease_before_ruled_filter(g):
+        return False
+    strips = []
+    for part in np.array_split(g.astype(np.float32), 8):
+        prof = np.percentile(part, 70, axis=0).astype(np.float32)
+        pad = np.pad(prof, 12, mode="edge")
+        base = np.median(np.lib.stride_tricks.sliding_window_view(pad, 25), axis=1)
+        strips.append((base - prof) / np.maximum(base, 60))
+    lines, last = 0, -100
+    for x in range(int(SHOW_W * 0.04), int(SHOW_W * 0.96)):
+        if sum(s[x - 5:x + 6].max() > CREASE_DIP for s in strips) >= CREASE_STRIPS:
+            if x - last > 20:                  # a new line, well away from the previous one
+                lines += 1
+            last = x
+    return lines < 3

@@ -46,6 +46,7 @@ import staple_check                                         # stapled sheets che
 from settings_dialog import EnhancementSettingsDialog   # enhancement settings window
 import finger_check
 import overlap_check
+import gummed_check
 
 APP_NAME = "FORMO Scanner"
 PREVIEW_W, PREVIEW_H = 1280, 720
@@ -1381,6 +1382,15 @@ class MainWindow(QMainWindow):
                 ))
         except Exception as e:
             print("overlap_check error:", e)
+        try:                                            # problem 6: photo or paper gummed at the page edge
+            gm = gummed_check.gummed_check(frame)
+            if gm and gm["state"] == "warn":
+                issues.append((
+                    "a photo or paper is stuck at the page edge and may cover the writing.",
+                    "kindly check the writing under it, then scan again."
+                ))
+        except Exception as e:
+            print("gummed_check error:", e)
         return issues
 
 

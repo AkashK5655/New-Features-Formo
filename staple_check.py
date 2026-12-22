@@ -131,3 +131,48 @@ def staple_check(bgr):
         if _paper_around(bgr, m) and all(abs(m[0] - o[0]) > 30 or abs(m[1] - o[1]) > 30 for o in marks):
             marks.append(m)
     return {"state": "warn" if marks else "ok", "marks": marks}
+# ---- ADDED: ignore "staples" that are only pieces of a ruled line ----
+_staple_before_line_filter = staple_check
+
+
+def _line_beside(part):
+    """True when one thin dark line runs right across this piece of the page."""
+    if part.shape[0] < 11 or part.shape[1] < 30:
+        return False
+    rows = part.astype(np.float32).mean(axis=1)          # averaging removes paper grain
+    return bool(np.max(np.minimum(rows[:-8], rows[8:]) - rows[4:-4]) > 4)
+
+
+def staple_check(bgr):
+    result = _staple_before_line_filter(bgr)
+    old_marks = _old_staple_check(bgr)["marks"]
+    k = 1280.0 / bgr.shape[1]
+    g = cv2.cvtColor(cv2.resize(bgr, None, fx=k, fy=k), cv2.COLOR_BGR2GRAY)
+    marks = []
+    for mark in result["marks"]:
+        x, y, w, h = [int(v * k) for v in mark]
+        if mark in old_marks and w >= 3 * max(h, 1):     # only your old rule needs this filter
+            rows = slice(max(y - 7, 0), y + h + 8)
+            if (_line_beside(g[rows, max(x - 70, 0):max(x - 6, 0)])
+                    and _line_beside(g[rows, x + w + 6:x + w + 70])):
+                continue
+        marks.append(mark)
+    return {"state": "warn" if marks else "ok", "marks": marks}
+
+
+# ---------- ADDED: ignore marks surrounded by strong colour (inside a photo) ----------
+_staple_before_colour_filter = staple_check
+
+
+def staple_check(bgr):
+    result = _staple_before_colour_filter(bgr)
+    sat = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[..., 1]
+    pad = max(4, int(bgr.shape[1] * 0.008))
+    marks = []
+    for mark in result["marks"]:
+        x, y, w, h = mark
+        ring = sat[max(y - pad, 0):y + h + pad, max(x - pad, 0):x + w + pad]
+        if ring.size and np.median(ring) > 100:      # staples lie on white or pale paper
+            continue
+        marks.append(mark)
+    return {"state": "warn" if marks else "ok", "marks": marks}
