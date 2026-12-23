@@ -80,3 +80,50 @@ def thread_check(bgr):
         if near_share >= NEAR_SHARE or (with_edges >= THREAD_SHARE and near_edges >= 0.10):
             holes.append((int(cx / k), int(cy / k)))
     return {"state": "warn" if holes else "ok", "holes": holes}
+
+
+# ---- ADDED: a long curved thread lying on the page (old code above is not changed) ----
+_thread_before_curve = thread_check
+
+
+def _curved_threads(bgr):
+    k = 960.0 / bgr.shape[1]
+    s = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    g = cv2.cvtColor(s, cv2.COLOR_BGR2GRAY)
+    sat = cv2.cvtColor(s, cv2.COLOR_BGR2HSV)[..., 1]
+    _, bright = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    cnts, _ = cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return []
+    page = np.zeros_like(g)
+    cv2.drawContours(page, [max(cnts, key=cv2.contourArea)], -1, 255, -1)
+    page = cv2.erode(page, np.ones((11, 11), np.uint8))           # not the book cover
+    mask = (((g < 115) | (sat > 110)) & (page > 0)).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    found = []
+    for i in range(1, n):
+        x, y, w, h, area = stats[i]
+        if w < 60 or h < 60 or area < 200 or area > 0.2 * w * h:    # long, both ways, thin
+            continue
+        blob = (lab[y:y + h, x:x + w] == i).astype(np.uint8)
+        if cv2.distanceTransform(np.pad(blob, 1), cv2.DIST_L2, 3).max() > 9:
+            continue
+        pts = np.column_stack(np.nonzero(blob)[::-1]).astype(np.float32)
+        box = cv2.boxPoints(cv2.minAreaRect(pts)).astype(np.float32)
+        near = np.mean([abs(cv2.pointPolygonTest(box, (float(px), float(py)), True)) < 5
+                        for px, py in pts[::4]])
+        full = cv2.contourArea(cv2.convexHull(pts)) / max(cv2.contourArea(box), 1.0)
+        if near > 0.7 or full > 0.85:                               # outline of a paper or box
+            continue
+        found.append((int(x / k), int(y / k), int(w / k), int(h / k)))
+    return found
+
+
+def thread_check(bgr):
+    old = _thread_before_curve(bgr)
+    if old["state"] == "warn":
+        return old
+    threads = _curved_threads(bgr)
+    return dict(old, state="warn" if threads else "ok", threads=threads)

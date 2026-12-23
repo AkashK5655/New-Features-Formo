@@ -50,3 +50,39 @@ def centre_paper_check(bgr, corners=None):
         if middle and inside and 0.18 * H <= bh <= 0.85 * H:
             found.append((int(x), int(y), int(bw), int(bh)))
     return {"state": "warn" if found else "ok", "edges": found}
+
+
+# ---- added below: ignore printed boxes (old code above is not changed) ----
+_old_centre_paper_check = centre_paper_check
+
+
+def _lines_continue(lines, x, y, bw, bh):
+    """True when the ruled lines go straight across this upright edge (printed box, not paper)."""
+    mid = x + bw // 2
+    left = lines[y:y + bh, max(mid - 40, 0):max(mid - 6, 0)].mean(axis=1) > 0.6 * 255
+    right = lines[y:y + bh, mid + 6:mid + 40].mean(axis=1) > 0.6 * 255
+    right = np.convolve(right, np.ones(7), "same") > 0          # allow a little slope
+    return left.sum() >= 6 and (left & right).sum() >= 0.5 * left.sum()
+
+
+def centre_paper_check(bgr, corners=None):
+    old = _old_centre_paper_check(bgr, corners)
+    if old["state"] != "warn":
+        return old
+    g = cv2.cvtColor(_page(bgr, corners), cv2.COLOR_BGR2GRAY)
+    ink = cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 15, 5)
+    lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, 17), np.uint8))   # long flat lines only
+    edges = [e for e in old["edges"] if not _lines_continue(lines, *e)]
+    return {"state": "warn" if edges else "ok", "edges": edges}
+
+
+# ---- ADDED: is the paper really over the centre? (old code above is not changed) ----
+def paper_crosses_centre(bgr, corners=None):
+    """The gap between the two pages has no writing or ruled lines. A paper over it adds some."""
+    page = _page(bgr, corners)
+    if page is None:
+        return True
+    g = cv2.GaussianBlur(cv2.cvtColor(page, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    strip = g[int(0.07 * H):int(0.94 * H), int(0.493 * W):int(0.507 * W)]
+    flat_edge = np.abs(cv2.Sobel(strip, cv2.CV_32F, 0, 1)) > 30
+    return bool(np.any(flat_edge.mean(axis=1) > 0.6))

@@ -176,3 +176,83 @@ def staple_check(bgr):
             continue
         marks.append(mark)
     return {"state": "warn" if marks else "ok", "marks": marks}
+
+# ---- ADDED: a staple lying anywhere on the page (old code above is not changed) ----
+_staple_before_bare = staple_check
+
+
+def _bare_staples(bgr):
+    """Short solid dark bar with plain pale paper around it."""
+    k = 1280.0 / bgr.shape[1]
+    s = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    g = cv2.cvtColor(s, cv2.COLOR_BGR2GRAY)
+    sat = cv2.cvtColor(s, cv2.COLOR_BGR2HSV)[..., 1]
+    dark = cv2.morphologyEx((g < 115).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
+    found = []
+    for i in range(1, n):
+        x, y, w, h, area = stats[i]
+        if max(w, h) > 60 or max(w, h) < 14 or x < 20 or y < 20 \
+                or x + w > g.shape[1] - 20 or y + h > g.shape[0] - 20:
+            continue
+        pts = np.column_stack(np.nonzero(lab == i)[::-1]).astype(np.float32)
+        (_, _), (a, b), _ = cv2.minAreaRect(pts)
+        long_side, short_side = max(a, b) + 1, min(a, b) + 1
+        if not (15 <= long_side <= 55 and 3.5 <= short_side <= 11
+                and long_side / short_side >= 3 and area >= 0.65 * long_side * short_side):
+            continue
+        y0, x0 = y - 8, x - 8
+        solid = np.count_nonzero((g[y:y + h, x:x + w] < 115) & (lab[y:y + h, x:x + w] == i))
+        if solid < 0.75 * long_side * short_side:      # words have gaps, a staple is solid
+            continue
+        ring = lab[y0:y + h + 8, x0:x + w + 8] != i
+        around = g[y0:y + h + 8, x0:x + w + 8][ring]
+        if np.median(around) < 150 or np.mean(around < 115) > 0.08 \
+                or np.median(sat[y0:y + h + 8, x0:x + w + 8][ring]) > 90:
+            continue
+        found.append((int(x / k), int(y / k), int(w / k), int(h / k)))
+    return found
+
+
+def staple_check(bgr):
+    old = _staple_before_bare(bgr)
+    marks = list(old["marks"]) + _bare_staples(bgr)
+    return {"state": "warn" if marks else "ok", "marks": marks}
+
+
+# ---- ADDED: a tilted staple lying over printed letters (old code above is not changed) ----
+_staple_before_tilt = staple_check
+
+
+def _tilted_staples(bgr):
+    """A straight dark stroke, at a slant, much longer than any letter stroke."""
+    k = 1280.0 / bgr.shape[1]
+    g = cv2.cvtColor(cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    dark = (g < 100).astype(np.uint8)
+    found = []
+    _, labels, whole, _ = cv2.connectedComponentsWithStats(dark, 8)
+    for angle in (20, 25, 30, 35, 40, 140, 145, 150, 155, 160):
+        line = np.zeros((31, 31), np.uint8)
+        dx, dy = int(9 * np.cos(np.radians(angle))), int(9 * np.sin(np.radians(angle)))
+        cv2.line(line, (15 - dx, 15 - dy), (15 + dx, 15 + dy), 1, 1)
+        line = line[15 - abs(dy):16 + abs(dy), 15 - abs(dx):16 + abs(dx)]
+        kept = cv2.morphologyEx(dark, cv2.MORPH_OPEN, line)
+        n, _, stats, _ = cv2.connectedComponentsWithStats(kept, 8)
+        for i in range(1, n):
+            x, y, w, h, area = stats[i]
+            if not (18 <= w <= 55 and 6 <= h <= 45 and area >= 35) or y < 20 or x < 20:
+                continue
+            ids = labels[y:y + h, x:x + w][kept[y:y + h, x:x + w] > 0]
+            if ids.size and max(whole[np.bincount(ids).argmax(), 2:4]) > 90:   # part of a long thread
+                continue
+            around = g[y - 10:y + h + 10, x - 10:x + w + 10]
+            if np.median(around) < 150 or np.mean(around < 100) > 0.2:     # must lie on paper
+                continue
+            found.append((int(x / k), int(y / k), int(w / k), int(h / k)))
+    return found[:1]
+
+
+def staple_check(bgr):
+    old = _staple_before_tilt(bgr)
+    marks = list(old["marks"]) or _tilted_staples(bgr)
+    return {"state": "warn" if marks else "ok", "marks": marks}

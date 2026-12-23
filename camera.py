@@ -310,27 +310,73 @@ class Camera:
 class FolderSource:
     is_live = False
 
+    PDF_DPI = 300                         # render PDF pages like a 300 dpi scan
+
     def __init__(self, folder):
-        self.paths = sorted(p for p in Path(folder).iterdir()
-                            if p.suffix.lower() in IMAGE_EXTS)
-        if not self.paths:
-            raise RuntimeError(f"No images found in {folder}")
+        # Each item is (path, page): page is None for a picture, a 0-based page
+        # number for a PDF. Every PDF page counts as one test image.
+        self.items = []
+        self._pdfs = {}                   # open PDF documents, by path
+        skipped = []
+        for p in sorted(Path(folder).iterdir()):
+            ext = p.suffix.lower()
+            if ext in IMAGE_EXTS:
+                self.items.append((p, None))
+            elif ext == ".pdf":
+                try:
+                    n = len(self._pdf(p))
+                except Exception as e:
+                    skipped.append(f"{p.name} ({e})")
+                    continue
+                self.items.extend((p, i) for i in range(n))
+        if not self.items:
+            extra = f" Could not read: {', '.join(skipped)}" if skipped else ""
+            raise RuntimeError(f"No images or PDF pages found in {folder}.{extra}")
+        self.paths = [p for p, _ in self.items]   # kept for older callers
         self.idx = 0
         self._img = None
         self._load()
 
+    def _pdf(self, path):
+        doc = self._pdfs.get(path)
+        if doc is None:
+            try:
+                import pypdfium2 as pdfium
+            except ImportError:
+                raise RuntimeError("PDF support needs: pip install pypdfium2")
+            doc = pdfium.PdfDocument(str(path))
+            self._pdfs[path] = doc
+        return doc
+
+    def _render_pdf_page(self, path, page_no):
+        page = self._pdf(path)[page_no]
+        try:
+            pil = page.render(scale=self.PDF_DPI / 72).to_pil().convert("RGB")
+        finally:
+            page.close()
+        return cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
+
     def _load(self):
-        self._img = cv2.imread(str(self.paths[self.idx]))
-        self.info = f"folder mock [{self.idx + 1}/{len(self.paths)}] {self.paths[self.idx].name}"
+        path, page = self.items[self.idx]
+        if page is None:
+            self._img = cv2.imread(str(path))
+            name = path.name
+        else:
+            try:
+                self._img = self._render_pdf_page(path, page)
+            except Exception:
+                self._img = None
+            name = f"{path.name} p{page + 1}/{len(self._pdf(path))}"
+        self.info = f"folder mock [{self.idx + 1}/{len(self.items)}] {name}"
 
     def __len__(self):
-        return len(self.paths)
+        return len(self.items)
 
     def read(self):
         return self._img
 
     def advance(self):
-        self.idx = (self.idx + 1) % len(self.paths)
+        self.idx = (self.idx + 1) % len(self.items)
         self._load()
         return True
 
@@ -343,4 +389,11 @@ class FolderSource:
     def set_exposure(self, value): pass
     def lock_exposure(self, on): pass
     def get_exposure(self): return 0
-    def close(self): pass
+
+    def close(self):
+        for doc in self._pdfs.values():
+            try:
+                doc.close()
+            except Exception:
+                pass
+        self._pdfs.clear()

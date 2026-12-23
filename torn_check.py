@@ -89,3 +89,33 @@ def torn_check(bgr):
     if _rolled(g, cv2.cvtColor(s, cv2.COLOR_BGR2HSV)[..., 1], mask):
         where.append("rolled edge")
     return {"state": "warn" if where else "ok", "where": where}
+
+
+# ---- added below: fewer false warnings (old code above is not changed) ----
+_old_torn_check = torn_check
+
+
+def torn_check(bgr):
+    old = _old_torn_check(bgr)
+    if old["state"] != "warn":
+        return old
+    k = W / bgr.shape[1]
+    s = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    mask = _page_mask(cv2.cvtColor(s, cv2.COLOR_BGR2GRAY))
+    # cut off thin things sticking out of the page (finger, thread)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((81, 81), np.uint8),
+                            borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    if not mask.any():
+        return old
+    x, y, w, h = cv2.boundingRect(mask)
+    part = mask[y:y + h, x:x + w] > 0
+    skip = max(3, w // 100)
+    cols = part[:, skip:w - skip]
+    # a tear must be seen both before and after the cut ("rolled edge" is not used now)
+    where = [n for n in _torn(mask) if n in old["where"]]
+    for name, edge, sign in (("top", cols.argmax(0), 1),
+                             ("bottom", h - 1 - cols[::-1].argmax(0), -1)):
+        run = _dips(edge.astype(np.float32), sign, max(6.0, 0.012 * h))
+        if name in where and run and 0.43 < (skip + sum(run) / 2) / w < 0.57:
+            where.remove(name)   # this dip is the centre fold, not a tear
+    return {"state": "warn" if where else "ok", "where": where}

@@ -936,7 +936,7 @@ class MainWindow(QMainWindow):
             self.settings.setValue("url", url)
 
     def connect_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Choose a folder of test images")
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder of test images or PDFs")
         if folder:
             self.open_source(lambda: FolderSource(folder))
 
@@ -1455,6 +1455,28 @@ class MainWindow(QMainWindow):
                 ))
         except Exception as e:
             print("torn_check error:", e)
+                # one problem, one message
+        if any(i[0].startswith("the pages are tied") for i in issues):
+            issues = [i for i in issues if not i[0].startswith(
+                ("a pasted paper is hanging", "a loose paper is lying",
+                 "a photo or paper is stuck", "pages of different sizes", "the page is torn"))]
+        try:                                    # paper on the page, but not over the centre
+            if any(i[0].startswith("a pasted paper is hanging") for i in issues) \
+                    and not centre_paper_check.paper_crosses_centre(frame, self.corners):
+                issues = [i for i in issues if not i[0].startswith("a pasted paper is hanging")]
+                issues.append((
+                    "a loose paper is lying inside the page and may cover the writing.",
+                    "remove it, scan the page, then scan the paper separately."
+                ))
+        except Exception as e:
+            print("centre position error:", e)
+        if any(i[0].startswith("a stapled sheet") for i in issues):
+            issues = [i for i in issues if not i[0].startswith(
+                ("a pasted paper is hanging", "a loose paper is lying",
+                 "a photo or paper is stuck", "pages of different sizes", "the page is torn"))]
+        if any(i[0].startswith("your finger") for i in issues):
+            issues = [i for i in issues if not i[0].startswith(
+                ("a pasted paper is hanging", "a loose paper is lying", "the page is torn"))]
         return issues
 
 
