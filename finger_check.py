@@ -109,3 +109,13 @@ def finger_check(bgr):
     if result["state"] == "ok" and _finger_on_paper(bgr):
         return {"state": "warn"}
     return result
+# ---- ADDED: skip strongly coloured pages ----
+_finger_before_colour = finger_check
+
+
+def finger_check(bgr, *args):
+    h, w = bgr.shape[:2]
+    middle = bgr[h // 4:3 * h // 4, w // 4:3 * w // 4]
+    if np.median(cv2.cvtColor(middle, cv2.COLOR_BGR2HSV)[..., 1]) > 80:
+        return {"state": "ok"}
+    return _finger_before_colour(bgr, *args)

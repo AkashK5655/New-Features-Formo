@@ -55,6 +55,8 @@ import torn_check
 
 APP_NAME = "FORMO Scanner"
 PREVIEW_W, PREVIEW_H = 1280, 720
+BOX_FULL = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])   # "the whole picture" as corners
+TORN_MARGIN = 0.05     # torn_check needs the page outline, so it also sees 5% around the box
 
 # ---------------------------------------------------------------- colours ----
 # Lean theme: indigo #4B4E8F + sky blue #6BAED6 on white / light grey
@@ -1321,7 +1323,25 @@ class MainWindow(QMainWindow):
             self.timer.start(33)
         self.update_controls()
 
-    
+    def _box_views(self, frame):
+        """Pictures for the warning checks, so nothing outside the blue box can warn.
+        Returns (box, torn_view): box = only what is inside the box (flattened like the
+        saved scan); torn_view = the same plus TORN_MARGIN all round, because torn_check
+        must see the dark table beside the page edge. Both None when there is no box."""
+        if self.corners is None:
+            return None, None
+        h, w = frame.shape[:2]
+        src = proc.order_points(np.asarray(self.corners, np.float32) * np.float32([w, h]))
+        tl, tr, br, bl = src
+        bw = max(2, int(round(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl)))))
+        bh = max(2, int(round(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr)))))
+        mx, my = int(bw * TORN_MARGIN), int(bh * TORN_MARGIN)
+        dst = np.float32([[mx, my], [mx + bw - 1, my], [mx + bw - 1, my + bh - 1], [mx, my + bh - 1]])
+        torn_view = cv2.warpPerspective(frame, cv2.getPerspectiveTransform(src, dst),
+                                        (bw + 2 * mx, bh + 2 * my), flags=cv2.INTER_LINEAR,
+                                        borderMode=cv2.BORDER_REPLICATE)
+        return np.ascontiguousarray(torn_view[my:my + bh, mx:mx + bw]), torn_view
+
     def _page_issues(self, frame, split):
         """Run all the warning checks when Detection and Warning is ON."""
         issues = []
@@ -1338,9 +1358,20 @@ class MainWindow(QMainWindow):
         except Exception:
             return issues
 
+        # Look only inside the blue box. With no box, the checks get the same pictures as before.
+        try:
+            box, torn_view = self._box_views(frame)
+        except Exception as e:
+            print("box crop error:", e)
+            box, torn_view = None, None
+        if box is not None:
+            pv, frame, corners = box, box, BOX_FULL       # the crop already IS the box
+        else:
+            corners, torn_view = self.corners, frame
+
         try:                                            # pages not flat at the centre
             offset = self.offset_frac() if split else 0.0
-            bk = book_check.book_check(pv, self.corners, offset)
+            bk = book_check.book_check(pv, corners, offset)
             if bk and bk["state"] in ("warn", "bad"):
                 issues.append((
                     "the pages are not flat, so words in the middle may be hidden.",
@@ -1361,7 +1392,7 @@ class MainWindow(QMainWindow):
 
         try:                                            # stapled sheet
             sp = staple_check.staple_check(frame)
-            if sp and sp["state"] == "warn":
+            if False and sp and sp["state"] == "warn":
                 issues.append((
                     "a stapled sheet is on this page.",
                     "remove the staple - scan the page, staple again after scanning."
@@ -1410,8 +1441,8 @@ class MainWindow(QMainWindow):
             print("gummed_check error:", e)
 
         try:                                            # problem 8: gummed paper hanging over the centre
-            cp = centre_paper_check.centre_paper_check(frame, self.corners)
-            if cp and cp["state"] == "warn":
+            cp = centre_paper_check.centre_paper_check(frame, corners)
+            if False and cp and cp["state"] == "warn":
                 # one paper, one message: drop the ones caused by the same paper
                 issues = [i for i in issues if not i[0].startswith(
                     ("pages of different sizes", "a photo or paper is stuck",
@@ -1444,7 +1475,7 @@ class MainWindow(QMainWindow):
                  "a loose paper is lying", "a pasted paper is hanging",
                  "the pages are tied"))]
         try:                                            # problem 11: torn, rolled or folded-in page
-            tc = torn_check.torn_check(frame)
+            tc = torn_check.torn_check(torn_view)
             if tc and tc["state"] == "warn":
                 # the same damage also sets off these two, so drop them
                 issues = [i for i in issues if not i[0].startswith(
@@ -1462,7 +1493,7 @@ class MainWindow(QMainWindow):
                  "a photo or paper is stuck", "pages of different sizes", "the page is torn"))]
         try:                                    # paper on the page, but not over the centre
             if any(i[0].startswith("a pasted paper is hanging") for i in issues) \
-                    and not centre_paper_check.paper_crosses_centre(frame, self.corners):
+                    and not centre_paper_check.paper_crosses_centre(frame, corners):
                 issues = [i for i in issues if not i[0].startswith("a pasted paper is hanging")]
                 issues.append((
                     "a loose paper is lying inside the page and may cover the writing.",
