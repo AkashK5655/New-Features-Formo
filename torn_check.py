@@ -119,3 +119,32 @@ def torn_check(bgr):
         if name in where and run and 0.43 < (skip + sum(run) / 2) / w < 0.57:
             where.remove(name)   # this dip is the centre fold, not a tear
     return {"state": "warn" if where else "ok", "where": where}
+# ---- ADDED: allow curved edges; check only with a dark table around the page ----
+def _dips(edge, sign, depth):
+    depth = depth * 1.5                                  # small unevenness is ignored
+    t = np.linspace(-1, 1, len(edge))
+    use = np.ones(len(edge), bool)
+    for _ in range(5):
+        curve = np.polyfit(t[use], edge[use], 2)         # a gentle curve is allowed
+        res = (edge - np.polyval(curve, t)) * sign
+        use = np.abs(res) < max(2.0, 1.5 * float(np.median(np.abs(res))))
+        if use.sum() < 20:
+            return None
+    bad = np.concatenate([[0], (res > depth).astype(np.int8), [0]])
+    starts, ends = np.where(np.diff(bad) == 1)[0], np.where(np.diff(bad) == -1)[0]
+    runs = [(s, e) for s, e in zip(starts, ends) if e - s >= 12]
+    return max(runs, key=lambda r: r[1] - r[0]) if runs else None
+
+
+_torn_before_table = torn_check
+
+
+def torn_check(bgr):
+    k = W / bgr.shape[1]
+    s = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    g = cv2.cvtColor(s, cv2.COLOR_BGR2GRAY)
+    mask = _page_mask(g)
+    if mask is None or mask.all() \
+            or np.median(g[mask == 0]) > 0.6 * np.median(g[mask > 0]):
+        return {"state": "ok", "where": []}
+    return _torn_before_table(bgr)

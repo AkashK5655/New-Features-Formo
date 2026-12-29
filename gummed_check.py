@@ -184,3 +184,48 @@ def gummed_check(bgr):
         if _covers_lines(bgr, box) and _hides_writing(bgr, box) and all(abs(box[0] - o[0]) > 60 or abs(box[1] - o[1]) > 60 for o in items):
             items.append(box)
     return {"state": "warn" if items else "ok", "items": items}
+# ---- ADDED: a colour photo with dark or pale parts inside it (old code above is not changed) ----
+_gummed_before_photo = gummed_check
+
+
+def _photo_patches(bgr):
+    k = SIZE / bgr.shape[1]
+    s = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(s, cv2.COLOR_BGR2LAB).astype(np.float32)
+    page = _page_region(cv2.cvtColor(s, cv2.COLOR_BGR2GRAY))
+    a0, b0 = np.median(lab[..., 1][page > 0]), np.median(lab[..., 2][page > 0])
+    mask = ((np.hypot(lab[..., 1] - a0, lab[..., 2] - b0) > 26) & (page > 0)).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    skin = cv2.inRange(cv2.cvtColor(s, cv2.COLOR_BGR2YCrCb), (50, 140, 80), (235, 175, 125))
+    found = []
+    for c in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        hull = cv2.convexHull(c)                              # fills the gaps inside the photo
+        area = cv2.contourArea(hull)
+        a, b = cv2.minAreaRect(hull)[1]
+        if not MIN_AREA * page.sum() <= area <= MAX_AREA * page.sum() or min(a, b) < 70:
+            continue
+        x, y, w, h = cv2.boundingRect(hull)
+        edge = EDGE_BAND * max(s.shape[:2])
+        at_edge = x < edge or y < edge or x + w > s.shape[1] - edge or y + h > s.shape[0] - edge
+        if area / (a * b) < 0.85 or not at_edge or np.mean(skin[y:y + h, x:x + w] > 0) > 0.6:
+            continue
+        found.append((int(x / k), int(y / k), int(w / k), int(h / k)))
+    return found
+
+
+def gummed_check(bgr):
+    old = _gummed_before_photo(bgr)
+    items = list(old["items"])
+    for box in _photo_patches(bgr):
+        if _covers_lines(bgr, box) and _hides_writing(bgr, box) and not any(
+                abs(box[0] - o[0]) < 60 and abs(box[1] - o[1]) < 60 for o in items):
+            items.append(box)
+    return {"state": "warn" if items else "ok", "items": items}
+# ---- ADDED: warn for every colour photo at the edge (delete to go back) ----
+_gummed_before_any_photo = gummed_check
+
+
+def gummed_check(bgr):
+    old = _gummed_before_any_photo(bgr)
+    items = list(old["items"]) or _photo_patches(bgr)
+    return {"state": "warn" if items else "ok", "items": items}
