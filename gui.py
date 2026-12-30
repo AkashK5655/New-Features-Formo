@@ -40,6 +40,8 @@ from session import Session
 import frame_merge                                          # optional frame averaging
 import export_flow                                          # Export PDF: asks Normal / Searchable
 import light_meter                                          # live lighting meter
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "checks"))
 import book_check                                           # book centre (fold) check
 import fold_check                                           # folded corners / edges check
 import staple_check                                         # stapled sheets check
