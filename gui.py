@@ -1353,10 +1353,10 @@ class MainWindow(QMainWindow):
 
         try:
             pv = self.make_preview(frame)
-            cv2.imwrite(
-                str(Path(__file__).resolve().parent / "debug_last_capture.png"),
-                pv
-            )
+            # cv2.imwrite(
+            #     str(Path(__file__).resolve().parent / "debug_last_capture.png"),
+            #     pv
+            # )
         except Exception:
             return issues
 
